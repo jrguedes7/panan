@@ -1,0 +1,3 @@
+interface:
+  display_name: "Panan Ticket"
+  short_description: "Do ticket ao PR com testes, QA e revisão"

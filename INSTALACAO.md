@@ -1,4 +1,4 @@
-# Instalação de panan
+# Instalação das skills Panan
 
 A skill segue o formato Agent Skills. A pasta `panan/` contém o `SKILL.md`, as referências, os coletores e os metadados opcionais do Codex. Ela pode ser instalada a partir do Git ou copiada manualmente. [Especificação Agent Skills](https://agentskills.io/specification)
 
@@ -15,18 +15,33 @@ npx skills add https://github.com/jrguedes7/panan/tree/main/panan --skill panan 
 
 Para Claude Code, use `-a claude-code`. Para disponibilizar a skill em todos os projetos do seu usuário, acrescente `-g` no comando de instalação. Para uma revisão específica, use a URL da tag criada no Git. Repositórios privados usam a autenticação Git já configurada no cliente. [Referência de fontes e opções](https://github.com/vercel-labs/skills/blob/main/docs/commands.md#skills-add)
 
+## Instalar a Panan Ticket
+
+Use a Panan Ticket quando o ticket for a própria demanda e o trabalho precisar chegar a um PR com os resultados dos testes e de uma revisão em sessão nova. O engenheiro decide sobre o plano, faz a revisão final e realiza o merge. Use a Panan para investigações. [Fluxo do ticket ao PR](panan-ticket/SKILL.md)
+
+Os comandos abaixo exigem que a revisão com `panan-ticket/` esteja publicada em `main`. Execute o primeiro na raiz do projeto em que deseja usar a skill ou use o segundo para disponibilizá-la em todos os seus projetos. Para Claude Code, use `-a claude-code` em qualquer um deles.
+
+```sh
+npx skills add https://github.com/jrguedes7/panan/tree/main/panan-ticket --skill panan-ticket -a codex
+npx skills add https://github.com/jrguedes7/panan/tree/main/panan-ticket --skill panan-ticket -a codex -g
+```
+
+Para instalar a partir de uma cópia local, copie a pasta `panan-ticket/` inteira para o diretório de skills do cliente na tabela abaixo. Preserve a estrutura, com `SKILL.md` diretamente em `panan-ticket/`. Depois, invoque `$panan-ticket` no Codex ou `/panan-ticket` no Claude Code e informe o ticket.
+
 ## Escolher o destino
 
 | Cliente | Instalação pessoal | Instalação por projeto | Como chamar |
 |---|---|---|---|
 | Codex | `~/.agents/skills/panan` | `<projeto>/.agents/skills/panan` | `$panan` |
+| Codex | `~/.agents/skills/panan-ticket` | `<projeto>/.agents/skills/panan-ticket` | `$panan-ticket` |
 | Claude Code | `~/.claude/skills/panan` | `<projeto>/.claude/skills/panan` | `/panan` |
+| Claude Code | `~/.claude/skills/panan-ticket` | `<projeto>/.claude/skills/panan-ticket` | `/panan-ticket` |
 
 A instalação pessoal fica disponível para os projetos abertos no mesmo cliente local. A instalação por projeto serve para restringir a descoberta àquele projeto. Em outro cliente compatível, use o diretório de skills indicado por ele. [Skills no Codex](https://learn.chatgpt.com/docs/build-skills#where-codex-loads-local-skills) · [Skills no Claude Code](https://code.claude.com/docs/en/skills#choose-where-skills-load)
 
-Na instalação manual, use a fonte em `panan/`. Os casos de avaliação ficam em `evals/`.
+Na instalação manual da skill de investigação, use a fonte em `panan/`. Os casos de avaliação ficam em `evals/`.
 
-## Instalar no Windows
+## Instalar a Panan de investigação no Windows
 
 Abra o PowerShell na raiz deste projeto. O comando instala para o seu usuário do Codex. Para o Claude Code, troque `.agents\skills` por `.claude\skills`. Para usar apenas em um projeto, aponte `$destino` para a pasta correspondente dentro dele.
 
@@ -46,6 +61,7 @@ $arquivos = @(
     'references/diagnosticos.md'
     'scripts/mapa.py'
     'scripts/coletar_sqlite.py'
+    'scripts/verificar_atualizacao.py'
     'scripts/catalogo_postgresql.sql'
     'scripts/catalogo_mysql.sql'
 )
@@ -71,6 +87,17 @@ No macOS ou Linux, crie a pasta no destino da tabela e copie os mesmos arquivos 
 3. Instale a fonte atual em um dos destinos documentados e confirme qual versão o cliente carregou. Para instalações feitas via `npx skills add`, use `npx skills update panan` para buscar revisões da fonte registrada. Para voltar a uma revisão específica, instale a partir da tag correspondente ou restaure o backup ao destino original após retirar a instalação atual das pastas de descoberta. [Comando de atualização](https://github.com/vercel-labs/skills/blob/main/docs/commands.md#skills-update)
 
 O histórico de catálogo e os achados privados ficam no diretório autorizado para cada projeto. Mantenha esses arquivos nos caminhos persistentes já usados pela Panan.
+
+### Aviso de atualização
+
+A cada chamada, a Panan e a Panan Ticket tentam comparar a cópia usada com a pasta correspondente na branch `main` de `jrguedes7/panan`. A checagem usa Python 3.8+ e uma consulta de leitura à árvore pública do GitHub. Alterações no README ou na outra skill ficam fora dessa comparação. Se a instalação guardar a revisão original da pasta, o aviso distingue uma atualização publicada de uma diferença só na cópia local. Sem esse ponteiro, o aviso informa apenas que há diferença e sugere revisar a origem. A investigação ou o fluxo do ticket pode continuar quando a checagem ficar indisponível. [API de árvores do GitHub](https://docs.github.com/en/rest/git/trees#get-a-tree)
+
+Ao receber o aviso, revise a publicação e, se quiser alinhar a instalação global, rode apenas o comando da skill que deseja atualizar. Para uma instalação por projeto, use `-p` no lugar de `-g`. [Comando de atualização](https://github.com/vercel-labs/skills/blob/main/docs/commands.md#skills-update)
+
+```sh
+npx skills update panan -g
+npx skills update panan-ticket -g
+```
 
 ## Verificar a instalação
 

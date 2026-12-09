@@ -5,6 +5,10 @@ description: Investiga falhas de desempenho, escala e consistência entre aplica
 
 # Panan
 
+## Conferir a versão
+
+Em cada chamada, execute `scripts/verificar_atualizacao.py` da cópia desta skill com Python quando houver acesso permitido ao GitHub. O script compara apenas os arquivos de `panan/` com a publicação em `jrguedes7/panan` na `main`. Se retornar `atualizacao_disponivel`, sugira revisar a versão publicada e atualizar esta instalação. Para `diferente`, informe a divergência e sugira conferir a origem antes de atualizar. Para `alteracao_local`, informe que há alterações locais com a mesma revisão publicada. Continue a investigação se a checagem ficar indisponível. A checagem é somente leitura. Execute uma atualização apenas quando o usuário pedir.
+
 ## Proteger o ambiente
 
 - Use somente o alvo de leitura autorizado para a investigação. Uma configuração ou credencial encontrada indica um alvo possível. Se o pedido estiver restrito ao código ou o alvo disponível estiver fora do alcance autorizado, trabalhe com as fontes locais.
