@@ -1,0 +1,470 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Panan · Grafo do banco</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --bg: #f1f3ed;
+      --paper: #fcfdf9;
+      --ink: #1d3028;
+      --muted: #4c6256;
+      --line: #cbd7cd;
+      --accent: #175b46;
+      --accent-soft: #e0efe7;
+      --added: #075c45;
+      --changed: #825112;
+      --missing: #9b3a39;
+      font: 15px/1.5 "Instrument Sans", Inter, system-ui, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--ink); }
+    h1, h2, h3, p { margin: 0; }
+    h1 { font-size: clamp(2.2rem, 4vw, 3.5rem); letter-spacing: -.07em; line-height: 1; }
+    h2 { font-size: 1.15rem; letter-spacing: -.025em; }
+    h3 { font-size: .95rem; overflow-wrap: anywhere; }
+    small, .muted { color: var(--muted); }
+    header { padding: 30px clamp(18px, 4vw, 56px) 26px; background: #174b3a; color: var(--paper); }
+    header p { color: #dbece2; overflow-wrap: anywhere; }
+    .brand { margin-bottom: 9px; font-weight: 650; letter-spacing: .07em; }
+    .scope { margin-top: 10px; }
+    .shell {
+      display: grid; grid-template-columns: minmax(225px, 275px) minmax(0, 1fr);
+      gap: 18px; padding: 22px clamp(14px, 4vw, 56px) 40px; max-width: 1720px; margin: auto;
+    }
+    .panel { min-width: 0; border: 1px solid var(--line); background: var(--paper); border-radius: 16px; }
+    aside { align-self: start; padding: 16px; }
+    aside h2 { margin-bottom: 12px; }
+    label { display: block; margin-top: 9px; font-weight: 650; font-size: .84rem; }
+    input, select, button { font: inherit; color: inherit; }
+    input, select {
+      margin-top: 4px; width: 100%; min-height: 40px; border: 1px solid #a5b8ac; padding: 6px 9px;
+      background: var(--paper); border-radius: 8px;
+    }
+    :focus-visible { outline: 3px solid #2a8865; outline-offset: 2px; }
+    .table-list { max-height: min(60vh, 560px); overflow: auto; padding: 3px; margin: 10px -3px 0; }
+    .result {
+      width: 100%; text-align: left; margin: 2px 0; padding: 7px 9px; background: transparent;
+      border: 1px solid transparent; border-radius: 8px; cursor: pointer; overflow-wrap: anywhere;
+    }
+    .result:hover { background: #edf3ed; }
+    .result[aria-current] { background: var(--accent-soft); border-color: #9abda9; }
+    .result small { display: block; }
+    .counts { font-size: .82rem; margin-top: 12px; }
+    .workspace { min-width: 0; display: grid; gap: 16px; }
+    .panel-head {
+      padding: 13px 16px; display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      border-bottom: 1px solid var(--line);
+    }
+    .panel-head label { margin: 0; }
+    .panel-head select { width: auto; margin-left: 7px; margin-top: 0; }
+    .viewport {
+      overflow: auto; max-height: min(62vh, 580px); min-height: 165px; background: #f5f8f2;
+      background-image: radial-gradient(#c5d5c8 1px, transparent 1px); background-size: 19px 19px;
+      border-radius: 0 0 16px 16px;
+    }
+    .viewport:empty { display: none; }
+    .board { position: relative; }
+    .edges { position: absolute; inset: 0; pointer-events: none; }
+    .edge { fill: none; stroke: #537568; stroke-width: 1.6; }
+    .edge.changed { stroke: var(--changed); stroke-width: 2; }
+    .edge.added { stroke: var(--added); stroke-width: 2; }
+    .node {
+      position: absolute; background: var(--paper); text-align: left; border: 1px solid #8da99a;
+      border-left: 4px solid #618677; border-radius: 9px; padding: 6px 9px;
+      box-shadow: 0 1px 4px #193b2720; cursor: pointer;
+    }
+    .node:hover { border-color: var(--accent); }
+    .node[aria-current] { background: var(--accent-soft); border-color: var(--accent); }
+    .node.changed { border-left-color: var(--changed); }
+    .node.added { border-left-color: var(--added); }
+    .node strong, .node small {
+      display: block; max-height: 2.65em; overflow: hidden; overflow-wrap: anywhere; line-height: 1.3;
+    }
+    .node small { white-space: nowrap; text-overflow: ellipsis; }
+    .details { padding: 14px 16px 17px; min-width: 0; overflow-wrap: anywhere; }
+    .details h2 { margin-bottom: 5px; }
+    .details h3 { margin-top: 12px; }
+    .columns { width: 100%; border-collapse: collapse; text-align: left; font-size: .86rem; }
+    .columns :is(th, td) { border-bottom: 1px solid var(--line); padding: 5px 8px; vertical-align: top; }
+    .columns thead { background: #edf3ed; }
+    .flag { font-size: .8rem; font-weight: 650; }
+    .added .flag, .flag.added { color: var(--added); }
+    .changed .flag, .flag.changed { color: var(--changed); }
+    .no_longer_visible .flag { color: var(--missing); }
+    .relation, .change-row { margin-top: 7px; padding: 8px 10px; background: #edf3ed; border-radius: 8px; }
+    .relation { border-left: 3px solid #8da99a; }
+    .relation.changed { border-left-color: var(--changed); }
+    .relation.added { border-left-color: var(--added); }
+    .relations:empty { display: none; }
+    .change-list { max-height: 295px; overflow: auto; }
+    .change-row { font-size: .86rem; }
+    .key { font-family: "IBM Plex Mono", Consolas, monospace; font-size: .9em; overflow-wrap: anywhere; }
+    .blank { padding: 16px; }
+    @media (max-width: 720px) {
+      .shell { grid-template-columns: minmax(0, 1fr); }
+      .table-list { max-height: 24vh; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <p class="brand">Panan</p>
+    <h1>Grafo do banco</h1>
+    <p id="scope" class="scope"></p>
+  </header>
+  <main class="shell">
+    <aside class="panel">
+      <h2>Tabelas</h2>
+      <label for="search">Buscar tabela ou coluna</label>
+      <input id="search" type="search" autocomplete="off" placeholder="Ex. pedido, cliente_id">
+      <label for="filter">Filtrar tabelas</label>
+      <select id="filter">
+        <option value="">Todas</option>
+        <option value="changed">Com mudanças</option>
+        <option value="added">Adicionadas</option>
+      </select>
+      <p id="counts" class="muted counts" aria-live="polite"></p>
+      <nav class="table-list" id="table-list" aria-label="Tabelas do catálogo"></nav>
+    </aside>
+    <section class="workspace">
+      <section class="panel" aria-labelledby="graph-title">
+        <div class="panel-head">
+          <div>
+            <h2 id="graph-title">Relações</h2>
+            <small id="graph-caption">Selecione uma tabela</small>
+          </div>
+          <label for="depth">Profundidade
+            <select id="depth">
+              <option value="0">Só a tabela</option>
+              <option value="1" selected>1 vínculo</option>
+              <option value="2">2 vínculos</option>
+              <option value="3">3 vínculos</option>
+            </select>
+          </label>
+        </div>
+        <div class="viewport" id="graph"></div>
+        <noscript><p class="blank">Ative o JavaScript do navegador para navegar no grafo.</p></noscript>
+      </section>
+      <section class="panel details" id="details" aria-label="Detalhes da tabela"></section>
+      <section class="panel details" id="relations-panel" aria-labelledby="relations-title">
+        <h2 id="relations-title">Vínculos do recorte</h2>
+        <div id="relations" class="relations"></div>
+      </section>
+      <section class="panel details" aria-labelledby="changes-title">
+        <h2 id="changes-title">Alterações da revisão</h2>
+        <p class="muted" id="comparison"></p>
+        <div id="changes" class="change-list"></div>
+      </section>
+    </section>
+  </main>
+  <script type="application/json" id="catalog-data">__PANAN_CATALOG__</script>
+  <script>
+    "use strict";
+    const data = JSON.parse(document.getElementById("catalog-data").textContent);
+    const get = id => document.getElementById(id);
+    const search = get("search");
+    const filter = get("filter");
+    const depth = get("depth");
+    const tableList = get("table-list");
+    const graph = get("graph");
+    const details = get("details");
+    const relations = get("relations");
+    const comparison = data.comparison;
+    const changes = comparison ? comparison.changes : [];
+    const byName = new Map(data.tables.map(table => [table.name, table]));
+    const adjacency = new Map(data.tables.map(table => [table.name, []]));
+    const tableChanges = new Map();
+    const objectChanges = new Map();
+    const objectKey = (table, kind, name) => JSON.stringify([table, kind, name]);
+    const changeLabels = {
+      added: "Adicionada",
+      changed: "Alterada",
+      no_longer_visible: "Deixou de aparecer",
+    };
+    const pathLabels = {
+      columns: "colunas", primary_key: "chave primária", foreign_keys: "chaves estrangeiras",
+      unique_keys: "chaves únicas", indexes: "índices", checks: "restrições", nullable: "nulabilidade",
+      default: "valor padrão", type: "tipo", columns_order: "ordem das colunas",
+      enforced: "ativação", validated: "validação", target: "tabela referenciada",
+      target_columns: "colunas referenciadas", on_delete: "ao excluir", on_update: "ao atualizar",
+    };
+
+    for (const link of data.relations) {
+      adjacency.get(link.source).push(link);
+      if (link.source !== link.target) {
+        if (!adjacency.has(link.target)) adjacency.set(link.target, []);
+        adjacency.get(link.target).push(link);
+      }
+    }
+    for (const change of changes) {
+      const [table, kind, name] = change.path;
+      if (!kind) tableChanges.set(table, change.kind);
+      else {
+        if (!tableChanges.has(table)) tableChanges.set(table, "changed");
+        if (name) {
+          const key = objectKey(table, kind, name);
+          if (change.path.length === 3 || !objectChanges.has(key)) {
+            objectChanges.set(key, change.path.length === 3 ? change.kind : "changed");
+          }
+        }
+      }
+    }
+
+    function objectStatus(table, kind, name) {
+      if (tableChanges.get(table) === "added") return "added";
+      return objectChanges.get(objectKey(table, kind, name)) || "";
+    }
+
+    function element(tag, text, className) {
+      const node = document.createElement(tag);
+      if (text) node.textContent = text;
+      if (className) node.className = className;
+      return node;
+    }
+
+    function svgNode(tag, attributes) {
+      const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+      for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
+      return node;
+    }
+
+    const fold = value => value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+    const searchable = data.tables.map(table => ({
+      name: table.name,
+      text: fold([table.name, ...table.columns.map(column => column.name)].join("\n")),
+    }));
+    let selected = null;
+
+    function visibleNames() {
+      const term = fold(search.value.trim());
+      return searchable.filter(table => {
+        const status = tableChanges.get(table.name);
+        const matches = filter.value === "changed" ? Boolean(status) : status === filter.value;
+        return (!filter.value || matches) && table.text.includes(term);
+      }).map(table => table.name);
+    }
+
+    function choose(name, origin) {
+      selected = name;
+      render();
+      origin.querySelector("[aria-current='true']")?.focus({preventScroll: true});
+    }
+
+    function drawList(names) {
+      const fragment = document.createDocumentFragment();
+      for (const name of names) {
+        const button = element("button", name, "result");
+        button.type = "button";
+        if (name === selected) button.setAttribute("aria-current", "true");
+        const status = tableChanges.get(name);
+        if (status) button.append(element("small", changeLabels[status], "flag " + status));
+        button.addEventListener("click", () => choose(name, tableList));
+        fragment.append(button);
+      }
+      if (!names.length) fragment.append(element("p", "Nenhuma tabela encontrada.", "muted"));
+      tableList.replaceChildren(fragment);
+      get("counts").textContent = `${names.length} de ${data.tables.length} tabelas`;
+    }
+
+    function neighborhood(start, maximum) {
+      const distance = new Map([[start, 0]]);
+      const queue = [start];
+      const touched = new Set();
+      for (let i = 0; i < queue.length; i++) {
+        const name = queue[i];
+        const level = distance.get(name);
+        for (const link of adjacency.get(name) || []) {
+          touched.add(link);
+          const peer = link.source === name ? link.target : link.source;
+          if (level < maximum && !distance.has(peer)) {
+            distance.set(peer, level + 1);
+            queue.push(peer);
+          }
+        }
+      }
+      return {distance, links: [...touched].filter(link => distance.has(link.source) && distance.has(link.target))};
+    }
+
+    function drawGraph(section) {
+      const cardWidth = 195, cardHeight = 68, laneWidth = 264, gap = 18;
+      const lanes = new Map();
+      for (const [name, level] of section.distance) {
+        if (!lanes.has(level)) lanes.set(level, []);
+        lanes.get(level).push(name);
+      }
+      const largest = Math.max(...[...lanes.values()].map(lane => lane.length));
+      const height = Math.max(170, largest * (cardHeight + gap) + 36);
+      const width = (lanes.size - 1) * laneWidth + cardWidth + 85;
+      const points = new Map();
+      for (const [level, names] of lanes) {
+        const top = (height - names.length * (cardHeight + gap) + gap) / 2;
+        names.sort().forEach((name, index) => {
+          points.set(name, {x: 38 + level * laneWidth, y: top + index * (cardHeight + gap)});
+        });
+      }
+      const board = element("div", "", "board");
+      board.style.width = width + "px";
+      board.style.height = height + "px";
+      const svg = svgNode("svg", {class: "edges", width, height, "aria-hidden": "true"});
+      const defs = svgNode("defs", {});
+      const arrow = svgNode("marker", {
+        id: "arrow", viewBox: "0 0 10 10", refX: 8, refY: 5,
+        markerWidth: 6, markerHeight: 6, orient: "auto",
+      });
+      arrow.append(svgNode("path", {d: "M 0 0 L 10 5 L 0 10 Z", fill: "#537568"}));
+      defs.append(arrow);
+      svg.append(defs);
+      const offsets = new Map();
+      for (const link of section.links) {
+        const a = points.get(link.source), b = points.get(link.target);
+        const pair = JSON.stringify([link.source, link.target].sort());
+        const count = offsets.get(pair) || 0;
+        offsets.set(pair, count + 1);
+        const offset = [0, 9, -9, 18, -18, 25, -25][count % 7];
+        const forward = a.x <= b.x;
+        const x1 = a.x + (forward ? cardWidth : 0);
+        const x2 = b.x + (forward && a.x !== b.x ? 0 : cardWidth);
+        const y1 = a.y + cardHeight / 2 + offset;
+        const y2 = b.y + cardHeight / 2 + offset;
+        let curve;
+        if (a === b) {
+          curve = `M ${x1} ${y1 - 12} C ${x1 + 36} ${y1 - 20}, ${x1 + 36} ${y1 + 20}, ${x1 + 2} ${y1 + 12}`;
+        } else if (a.x === b.x) {
+          const bend = x1 + 24 + Math.abs(offset);
+          curve = `M ${x1} ${y1} C ${bend} ${y1}, ${bend} ${y2}, ${x2 + 2} ${y2}`;
+        } else {
+          const middle = (x1 + x2) / 2;
+          const end = x2 + (forward ? -2 : 2);
+          curve = `M ${x1} ${y1} C ${middle} ${y1}, ${middle} ${y2}, ${end} ${y2}`;
+        }
+        const kind = objectStatus(link.source, "foreign_keys", link.name);
+        svg.append(svgNode("path", {d: curve, class: "edge " + kind, "marker-end": "url(#arrow)"}));
+      }
+      board.append(svg);
+      for (const [name, point] of points) {
+        const table = byName.get(name);
+        const status = tableChanges.get(name) || "";
+        const button = element("button", "", "node " + status);
+        button.type = "button";
+        button.title = name;
+        button.style.cssText = `left:${point.x}px;top:${point.y}px;width:${cardWidth}px;height:${cardHeight}px`;
+        if (name === selected) button.setAttribute("aria-current", "true");
+        button.append(element("strong", name));
+        const info = table ? (table.pk.length ? "PK " + table.pk.join(", ") : "Sem PK declarada") : "Fora do catálogo";
+        button.append(element("small", status ? changeLabels[status] + " · " + info : info));
+        button.addEventListener("click", () => choose(name, graph));
+        board.append(button);
+      }
+      graph.replaceChildren(board);
+      graph.scrollTop = Math.max(0, points.get(selected).y + cardHeight / 2 - graph.clientHeight / 2);
+      graph.scrollLeft = 0;
+      get("graph-caption").textContent = `${section.distance.size} tabelas · ${section.links.length} vínculos · FK aponta para a tabela referenciada`;
+    }
+
+    function drawDetails() {
+      const table = byName.get(selected);
+      details.replaceChildren(element("h2", selected));
+      if (!table) {
+        details.append(element("p", "Tabela referenciada fora deste catálogo.", "muted"));
+        return;
+      }
+      details.append(element("p", table.pk.length ? "Chave primária · " + table.pk.join(", ") : "Sem chave primária declarada", "muted"));
+      const grid = element("table", "", "columns");
+      const head = grid.createTHead().insertRow();
+      for (const name of ["Coluna", "Tipo", "Aceita NULL", "Mudança"]) head.append(element("th", name));
+      const body = grid.createTBody();
+      for (const column of table.columns) {
+        const row = body.insertRow();
+        const status = objectStatus(table.name, "columns", column.name);
+        row.append(element("td", column.name, "key"), element("td", column.type, "key"),
+          element("td", column.nullable === null ? "Desconhecido" : column.nullable ? "Sim" : "Não"),
+          element("td", changeLabels[status] || "—", "flag " + status));
+      }
+      details.append(grid);
+    }
+
+    function drawRelations(links) {
+      relations.replaceChildren();
+      get("relations-panel").hidden = !links.length;
+      for (const link of links) {
+        const status = objectStatus(link.source, "foreign_keys", link.name);
+        const row = element("article", "", "relation " + status);
+        row.append(element("strong", link.source + " → " + link.target));
+        if (status) row.append(element("span", " · " + changeLabels[status], "flag"));
+        row.append(element("p", link.name + " · " + link.pairs.map(pair => pair.join(" → ")).join(", "), "key"));
+        row.append(element("p", "Pais por filho " + link.parents + " · Filhos por pai " + link.children, "muted"));
+        if (link.notes.length) row.append(element("small", link.notes.join(" · ")));
+        relations.append(row);
+      }
+    }
+
+    function describe(value) {
+      if (Array.isArray(value)) return value.map(describe).join(", ");
+      if (value === null) return "Desconhecido";
+      if (typeof value === "boolean") return value ? "Sim" : "Não";
+      if (typeof value === "object") {
+        return Object.entries(value).map(([key, field]) =>
+          `${Object.hasOwn(pathLabels, key) ? pathLabels[key] : key} · ${describe(field)}`).join(" | ");
+      }
+      return String(value);
+    }
+
+    function drawChanges() {
+      let message = "Catálogo sem comparação de revisões.";
+      if (!data.complete) message = "Catálogo parcial. A comparação exige uma leitura completa.";
+      else if (comparison && comparison.baseline === null) message = "Primeira revisão deste escopo.";
+      else if (comparison) {
+        message = changes.length
+          ? `Comparado à revisão ${comparison.baseline} · ${changes.length} alterações.`
+          : `Sem alterações desde a revisão ${comparison.baseline}.`;
+      }
+      get("comparison").textContent = message;
+      const list = get("changes");
+      for (const change of changes) {
+        const row = element("div", "", "change-row " + change.kind);
+        const path = change.path.map((part, index) => index > 0 && (index === 1 || index === 3)
+          ? (Object.hasOwn(pathLabels, part) ? pathLabels[part] : part) : part);
+        row.append(element("strong", changeLabels[change.kind] + " · ", "flag"));
+        row.append(element("span", path.join(" › "), "key"));
+        if (Object.hasOwn(change, "before")) row.append(element("p", "Antes · " + describe(change.before)));
+        if (Object.hasOwn(change, "after")) row.append(element("p", "Depois · " + describe(change.after)));
+        list.append(row);
+      }
+    }
+
+    function render() {
+      const names = visibleNames();
+      drawList(names);
+      if (!selected) {
+        graph.replaceChildren();
+        details.hidden = true;
+        drawRelations([]);
+        get("graph-caption").textContent = "Selecione uma tabela";
+        return;
+      }
+      details.hidden = false;
+      const section = neighborhood(selected, Number(depth.value));
+      drawGraph(section);
+      drawDetails();
+      drawRelations(section.links);
+    }
+
+    function filterSelection() {
+      const names = visibleNames();
+      if (!names.includes(selected)) selected = names[0] || null;
+      render();
+    }
+
+    get("scope").textContent = data.scope.join(" · ");
+    filter.disabled = !comparison || comparison.baseline === null;
+    search.addEventListener("input", filterSelection);
+    filter.addEventListener("change", filterSelection);
+    depth.addEventListener("change", render);
+    drawChanges();
+    filterSelection();
+  </script>
+</body>
+</html>

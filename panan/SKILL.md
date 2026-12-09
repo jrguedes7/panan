@@ -33,7 +33,7 @@ Se o catálogo estiver inacessível ou parcial, registre o motivo e a data da ú
 
 ## Investigar o sintoma
 
-Parta de uma operação concreta e do comportamento esperado. Siga o caminho da entrada até o resultado, incluindo consultas disparadas durante a serialização, callbacks, triggers e tarefas assíncronas quando participarem do fluxo. Use o grafo para escolher as tabelas e as chaves relevantes. Em esquemas grandes, mostre o subgrafo do caso (`mapa.py recorte`) e indique onde consultar o mapa completo.
+Parta de uma operação concreta e do comportamento esperado. Siga o caminho da entrada até o resultado, incluindo consultas disparadas durante a serialização, callbacks, triggers e tarefas assíncronas quando participarem do fluxo. Use o grafo para escolher as tabelas e as chaves relevantes. Em esquemas grandes, mostre o subgrafo do caso (`mapa.py recorte`) e indique onde consultar o mapa completo. Para visualizar no navegador, use `mapa.py html` com uma saída privada e informe o caminho gerado. [Grafo em HTML offline](references/catalogo.md#visualizar-o-grafo-em-html)
 
 Cruze a relação declarada no banco, a assumida no código e a observada nos dados. Identifique a proveniência e o grau de confiança de cada ligação adicional. Um nome semelhante sugere uma hipótese. Uma FK composta exige todos os pares de colunas na ordem declarada. Duas FKs para a mesma tabela podem representar papéis distintos. Antes de sugerir um `INNER JOIN` ou assumir unicidade, confira o estado da FK, a chave completa e a cobertura do catálogo.
 

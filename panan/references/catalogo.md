@@ -91,6 +91,7 @@ Outros comandos do mesmo utilitário:
 |---|---|
 | `mapa.py escopos <historico>` | Lista as identidades de escopo já registradas. Rode antes da primeira publicação de um alvo e repita exatamente o escopo existente quando for o mesmo banco. |
 | `mapa.py recorte <revisao-ou-catalogo.json> --tabela T [--tabela U] [--profundidade 1]` | Imprime o subgrafo Mermaid em torno das tabelas do caso; as tabelas em foco ficam destacadas. |
+| `mapa.py html <revisao-ou-catalogo.json> --saida <novo-arquivo.html>` | Exporta o grafo navegável para abrir no navegador sem internet. |
 
 O utilitário preserva a linha de base se uma tabela, coluna, parte da PK, FK, chave única, índice, check ou trigger deixar de aparecer. Use `--permitir-reducao` depois de confirmar o alvo, a visibilidade e a alteração de esquema. Uma leitura sem tabelas precisa de `--permitir-vazio` e também de `--permitir-reducao` se eliminar objetos da base. O utilitário avisa quando a primeira revisão tem um histórico do mesmo projeto e banco com outra identidade.
 
@@ -112,3 +113,21 @@ A unicidade efetiva das colunas de origem limita a um filho por pai. Uma chave �
 O grafo descreve o que a estrutura do catálogo permite afirmar. Para vínculos do ORM e hipóteses por convenção, acrescente arestas tracejadas na apresentação do caso, rotuladas com a origem e a confiança. Para amostras, informe a chave sem valores pessoais, o tamanho e o alcance observado. Mantenha essas evidências fora das FKs declaradas no snapshot.
 
 Um objeto que deixou de aparecer é uma diferença de visibilidade até confirmar escopo e permissões. Uma remoção junto de uma adição também pode ser uma renomeação. Para afirmar o motivo, confronte com uma migration, DDL ou histórico autorizado.
+
+## Visualizar o grafo em HTML
+
+Use o comando `html` com a pasta de uma revisão ou um catálogo JSON e um caminho novo em um diretório privado. Abra o arquivo gerado diretamente no navegador. O HTML inclui os controles e os dados necessários para navegar offline.
+
+Da raiz do projeto Panan, substitua `ESCOPO` pelo diretório do seu catálogo e escolha um arquivo de saída ainda inexistente. Use um destino privado, fora do controle de versão.
+
+```sh
+python panan/scripts/mapa.py html ".panan/historico/ESCOPO/000000000002" --saida ".panan/grafo-revisao-2.html"
+```
+
+O `catalog.json` da revisão escolhida alimenta o estado atual do grafo. O `changes.json` da mesma revisão indica a base anterior e fornece os valores antes e depois de cada mudança exibida. Sem o relatório de alterações, o HTML abre o grafo da leitura escolhida sem comparação entre revisões.
+
+- Busque pelo nome da tabela ou da coluna e selecione uma tabela na lista ou no grafo.
+- Use **Profundidade** para escolher de zero a três vínculos a partir da tabela selecionada. As setas saem da tabela filha e apontam para a tabela referenciada. O painel **Vínculos do recorte** mostra os pares de colunas e a cardinalidade nos dois sentidos.
+- Com `changes.json` ao lado do `catalog.json` da revisão, filtre a lista por tabelas modificadas ou adicionadas. O painel **Alterações da revisão** também mostra tabelas, colunas e FKs que deixaram de aparecer. Tipos, nulabilidade e detalhes de FKs podem ser comparados lado a lado com os valores anteriores.
+
+Um catálogo parcial pode ser navegado, com indicação de que a comparação exige uma leitura completa. O HTML leva nomes, chaves e outras informações estruturais do banco, incluindo as diferenças exibidas. Guarde-o junto dos artefatos privados da investigação. Definições SQL brutas, valores padrão e registros do banco ficam fora do arquivo.

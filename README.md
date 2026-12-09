@@ -1,6 +1,6 @@
 # Panan
 
-Skill pessoal para investigar lentidão e inconsistências entre aplicação, ORM e banco relacional. Ela cruza evidências de código e catálogo, gera um grafo de chaves e relações e compara leituras do esquema. A referência de diagnóstico cobre N+1, multiplicação de linhas, planos, concorrência e complexidade Big O.
+Skill pessoal para investigar lentidão e inconsistências entre aplicação, ORM e banco relacional. Ela cruza evidências de código e catálogo, gera um grafo de chaves e relações e compara leituras do esquema. O grafo pode ser exportado para HTML e navegado offline. A referência de diagnóstico cobre N+1, multiplicação de linhas, planos, concorrência e complexidade Big O. [Visualizar o grafo](panan/references/catalogo.md#visualizar-o-grafo-em-html)
 
 Em cada investigação, a Panan relê as decisões relevantes do projeto e compara a decisão vigente com a evidência. Com autorização para o projeto, registra achados reutilizáveis em um catálogo privado. Uma conclusão pode virar proposta de RFC ou, após aprovação explícita, um ADR versionado. [Fluxo de investigação e decisões](panan/references/decisoes.md)
 
@@ -24,3 +24,15 @@ No Codex, chame `$panan` em uma investigação. As duas skills conferem a versã
 - [docs/adr/](docs/adr/) e [docs/rfcs/](docs/rfcs/) contêm as decisões e propostas sobre a própria Panan.
 
 O histórico do catálogo do banco e os registros privados de investigação ficam em armazenamento autorizado fora do controle de versão.
+
+## Validação
+
+O GitHub Actions roda a suíte e verifica os pacotes instaláveis em pull requests e em pushes na `main`. [Workflow de validação](.github/workflows/validar.yml)
+
+Para reproduzir a validação na raiz do projeto, deixe `INVESTIGAR_PSQL` e `INVESTIGAR_PG_URL` vazias. A suíte roda com a biblioteca padrão do Python e pula a integração opcional com PostgreSQL. O PyYAML 6.0.2 é usado apenas pelo validador dos pacotes.
+
+```sh
+python -m unittest discover -s tests -v
+python -m pip install PyYAML==6.0.2
+python tests/validar_pacotes.py
+```

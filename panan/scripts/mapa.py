@@ -4,6 +4,7 @@ Uso:
   python mapa.py <catalogo.json> <historico>          publica uma revisão (padrão)
   python mapa.py publicar <catalogo.json> <historico> [--permitir-vazio] [--permitir-reducao]
   python mapa.py recorte <revisao|catalogo.json> --tabela T [--tabela U] [--profundidade 1]
+  python mapa.py html <revisao|catalogo.json> --saida <novo-arquivo.html>
   python mapa.py escopos <historico>
 """
 
@@ -56,13 +57,16 @@ def column_list(names, columns, where, allow_empty=False):
     require(not unknown, f"{where} cita colunas inexistentes: {unknown}")
 
 
-def validate(catalog):
+def validate(catalog, require_complete=True):
     require(isinstance(catalog, dict), "O catálogo deve ser um objeto JSON")
     fmt = field(catalog, "format", "catálogo")
     require(type(fmt) is int and fmt == 1, f"Formato não suportado: {fmt!r} (esperado 1)")
-    require(field(catalog, "complete", "catálogo") is True,
-            "A publicação requer uma leitura completa (complete: true). "
-            "Uma coleta parcial não deve avançar a linha de base.")
+    complete = field(catalog, "complete", "catálogo")
+    if require_complete:
+        require(complete is True,
+                "A publicação requer uma leitura completa (complete: true). "
+                "Uma coleta parcial não deve avançar a linha de base.")
+    require(type(complete) is bool, "complete deve ser booleano")
     scope = field(catalog, "scope", "catálogo")
     for key in SCOPE_KEYS:
         require(is_name(field(scope, key, "scope")), f"scope.{key} deve ser um texto não vazio")
@@ -397,6 +401,92 @@ def cut(tables, focus, depth):
     return graph(tables, only=neighborhood(tables, focus, depth), focus=focus)
 
 
+def structural_value(value, fields, name=None):
+    if name in fields:
+        return value
+    if name is None and isinstance(value, dict):
+        return {key: value[key] for key in fields if key in value}
+    return None
+
+
+def html_changes(path):
+    if path.name != "catalog.json" or not path.with_name("changes.json").is_file():
+        return None
+    report = json.loads(path.with_name("changes.json").read_text(encoding="utf-8-sig"))
+    baseline = field(report, "baseline", "relatório")
+    require(baseline is None or is_name(baseline), "Revisão anterior inválida")
+    changes = field(report, "changes", "relatório")
+    require(isinstance(changes, list), "Alterações da revisão devem estar em uma lista")
+    entries = []
+    for change in changes:
+        parts = field(change, "path", "alteração")
+        kind = field(change, "change", "alteração")
+        require(isinstance(parts, list) and parts and all(is_name(p) for p in parts),
+                "Caminho da alteração inválido")
+        require(kind in ("added", "no_longer_visible", "changed"), "Tipo de alteração inválido")
+        entry = {"path": parts, "kind": kind}
+        if len(parts) in (3, 4):
+            fields = {
+                "columns": ("type", "nullable"),
+                "foreign_keys": ("target", "columns", "target_columns", "on_update",
+                                 "on_delete", "validated", "enforced", "match"),
+            }.get(parts[1], ())
+            if fields:
+                for side in ("before", "after"):
+                    if side not in change:
+                        continue
+                    name = parts[3] if len(parts) == 4 else None
+                    if name is None or name in fields:
+                        entry[side] = structural_value(change[side], fields, name)
+        entries.append(entry)
+    return {"baseline": baseline, "changes": entries}
+
+
+def html_data(path):
+    catalog = json.loads(path.read_text(encoding="utf-8-sig"))
+    validate(catalog, require_complete=False)
+    tables = catalog["tables"]
+    scope = catalog["scope"]
+    data = {
+        "scope": [scope[key] for key in ("project", "environment", "database", "engine")],
+        "complete": catalog["complete"],
+        "comparison": html_changes(path) if catalog["complete"] else None,
+        "tables": [],
+        "relations": [],
+    }
+    for name, table in sorted(tables.items()):
+        data["tables"].append({
+            "name": name,
+            "pk": table["primary_key"],
+            "columns": [
+                {"name": column, "type": info["type"], "nullable": info["nullable"]}
+                for column, info in table["columns"].items()
+            ],
+        })
+        for key, fk in sorted(table["foreign_keys"].items()):
+            parents, children, notes = cardinalities(tables, table, fk)
+            data["relations"].append({
+                "name": key, "source": name, "target": fk["target"],
+                "pairs": list(zip(fk["columns"], fk["target_columns"])),
+                "parents": parents, "children": children, "notes": notes,
+            })
+    return data
+
+
+def export_html(source, output):
+    catalog = source / "catalog.json" if source.is_dir() else source
+    data = json.dumps(html_data(catalog), ensure_ascii=False, separators=(",", ":"))
+    # O parser de HTML reconhece a tag de fechamento mesmo em scripts de dados.
+    data = data.replace("<", r"\u003c").replace(">", r"\u003e").replace("&", r"\u0026")
+    template = Path(__file__).resolve().parents[1] / "assets" / "grafo.html"
+    page = template.read_text(encoding="utf-8").replace("__PANAN_CATALOG__", data, 1)
+    try:
+        with output.open("x", encoding="utf-8") as stream:
+            stream.write(page)
+    except FileExistsError as error:
+        raise ValueError(f"A saída já existe. Escolha um novo arquivo: {output}") from error
+
+
 def utf8_output():
     # Em pipes do Windows a saída padrão usa a página de código local e corrompe acentos.
     if "PYTHONIOENCODING" in os.environ:
@@ -407,7 +497,7 @@ def utf8_output():
 
 
 def parse(argv):
-    commands = ("publicar", "recorte", "escopos")
+    commands = ("publicar", "recorte", "html", "escopos")
     if argv and argv[0] not in commands and argv[0] not in ("-h", "--help"):
         argv = ["publicar", *argv]
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -423,6 +513,9 @@ def parse(argv):
     rec.add_argument("source", type=Path, help="pasta da revisão ou catalog.json")
     rec.add_argument("--tabela", action="append", required=True, dest="focus")
     rec.add_argument("--profundidade", type=int, default=1)
+    web = sub.add_parser("html", help="exporta um grafo navegável em HTML offline")
+    web.add_argument("source", type=Path, help="pasta da revisão ou catálogo JSON")
+    web.add_argument("--saida", type=Path, required=True, help="novo arquivo HTML")
     esc = sub.add_parser("escopos", help="lista os escopos já registrados no histórico")
     esc.add_argument("history", type=Path)
     return parser.parse_args(argv)
@@ -441,6 +534,9 @@ def main(argv=None):
             print(destination)
         elif args.command == "recorte":
             print(cut(load_tables(args.source), args.focus, args.profundidade), end="")
+        elif args.command == "html":
+            export_html(args.source, args.saida)
+            print(args.saida)
         else:
             print(encode(known_scopes(args.history)))
     except Refused as error:

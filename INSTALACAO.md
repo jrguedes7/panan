@@ -56,6 +56,7 @@ if (Test-Path -LiteralPath $destino) {
 $arquivos = @(
     'SKILL.md'
     'agents/openai.yaml'
+    'assets/grafo.html'
     'references/catalogo.md'
     'references/decisoes.md'
     'references/diagnosticos.md'
