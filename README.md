@@ -2,7 +2,6 @@
 
 Skill pessoal para investigar lentidão e inconsistências entre aplicação, ORM e banco relacional. Ela cruza evidências de código e catálogo, gera um grafo de chaves e relações e compara leituras do esquema. A referência de diagnóstico cobre N+1, multiplicação de linhas, planos, concorrência e complexidade Big O.
 
-O nome é inspirado em uma personagem de Cyberpunk 2077.
 
 ## Instalação
 
