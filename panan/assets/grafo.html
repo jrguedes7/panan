@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-__PANAN_SCRIPT_HASH__'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
   <title>Panan · Grafo do banco</title>
   <style>
     :root {
@@ -53,6 +54,10 @@
     .result[aria-current] { background: var(--accent-soft); border-color: #9abda9; }
     .result small { display: block; }
     .counts { font-size: .82rem; margin-top: 12px; }
+    .highlights { margin-top: 16px; padding: 11px; background: #edf3ed; border-radius: 10px; }
+    .highlights p { font-size: .8rem; }
+    .highlight-list { margin-top: 5px; max-height: 190px; overflow: auto; }
+    .highlight-list .result { padding: 5px 7px; }
     .workspace { min-width: 0; display: grid; gap: 16px; }
     .panel-head {
       padding: 13px 16px; display: flex; align-items: center; justify-content: space-between; gap: 12px;
@@ -60,30 +65,20 @@
     }
     .panel-head label { margin: 0; }
     .panel-head select { width: auto; margin-left: 7px; margin-top: 0; }
+    .graph-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+    .graph-tools button {
+      border: 1px solid #a5b8ac; background: var(--paper); border-radius: 7px;
+      min-height: 36px; padding: 5px 10px; cursor: pointer;
+    }
+    .graph-tools button:hover { background: var(--accent-soft); }
     .viewport {
-      overflow: auto; max-height: min(62vh, 580px); min-height: 165px; background: #f5f8f2;
+      overflow: hidden; min-width: 0; background: #f5f8f2;
       background-image: radial-gradient(#c5d5c8 1px, transparent 1px); background-size: 19px 19px;
       border-radius: 0 0 16px 16px;
     }
-    .viewport:empty { display: none; }
-    .board { position: relative; }
-    .edges { position: absolute; inset: 0; pointer-events: none; }
-    .edge { fill: none; stroke: #537568; stroke-width: 1.6; }
-    .edge.changed { stroke: var(--changed); stroke-width: 2; }
-    .edge.added { stroke: var(--added); stroke-width: 2; }
-    .node {
-      position: absolute; background: var(--paper); text-align: left; border: 1px solid #8da99a;
-      border-left: 4px solid #618677; border-radius: 9px; padding: 6px 9px;
-      box-shadow: 0 1px 4px #193b2720; cursor: pointer;
-    }
-    .node:hover { border-color: var(--accent); }
-    .node[aria-current] { background: var(--accent-soft); border-color: var(--accent); }
-    .node.changed { border-left-color: var(--changed); }
-    .node.added { border-left-color: var(--added); }
-    .node strong, .node small {
-      display: block; max-height: 2.65em; overflow: hidden; overflow-wrap: anywhere; line-height: 1.3;
-    }
-    .node small { white-space: nowrap; text-overflow: ellipsis; }
+    #network { display: block; width: 100%; height: clamp(340px, 57vh, 560px); touch-action: none; cursor: grab; }
+    #network.dragging { cursor: grabbing; }
+    .graph-tip { padding: 6px 16px 9px; font-size: .8rem; }
     .details { padding: 14px 16px 17px; min-width: 0; overflow-wrap: anywhere; }
     .details h2 { margin-bottom: 5px; }
     .details h3 { margin-top: 12px; }
@@ -98,6 +93,12 @@
     .relation { border-left: 3px solid #8da99a; }
     .relation.changed { border-left-color: var(--changed); }
     .relation.added { border-left-color: var(--added); }
+    .relation button {
+      padding: 0; border: 0; background: none; text-align: left; color: var(--accent);
+      font-weight: 700; cursor: pointer;
+    }
+    .relation button[aria-pressed="true"] { text-decoration: underline; text-underline-offset: 3px; }
+    .relations { max-height: 360px; overflow: auto; }
     .relations:empty { display: none; }
     .change-list { max-height: 295px; overflow: auto; }
     .change-row { font-size: .86rem; }
@@ -106,6 +107,7 @@
     @media (max-width: 720px) {
       .shell { grid-template-columns: minmax(0, 1fr); }
       .table-list { max-height: 24vh; }
+      .panel-head { flex-wrap: wrap; }
     }
   </style>
 </head>
@@ -127,25 +129,42 @@
         <option value="added">Adicionadas</option>
       </select>
       <p id="counts" class="muted counts" aria-live="polite"></p>
+      <section class="highlights" aria-labelledby="highlights-title">
+        <h3 id="highlights-title">Tabelas principais por FKs</h3>
+        <p class="muted">Ordem por tabelas vizinhas distintas</p>
+        <nav class="highlight-list" id="highlights" aria-label="Tabelas principais"></nav>
+      </section>
       <nav class="table-list" id="table-list" aria-label="Tabelas do catálogo"></nav>
     </aside>
     <section class="workspace">
       <section class="panel" aria-labelledby="graph-title">
         <div class="panel-head">
           <div>
-            <h2 id="graph-title">Relações</h2>
-            <small id="graph-caption">Selecione uma tabela</small>
+            <h2 id="graph-title">Rede de tabelas</h2>
+            <small id="graph-caption" aria-live="polite">Selecione uma tabela</small>
           </div>
-          <label for="depth">Profundidade
-            <select id="depth">
-              <option value="0">Só a tabela</option>
-              <option value="1" selected>1 vínculo</option>
-              <option value="2">2 vínculos</option>
-              <option value="3">3 vínculos</option>
-            </select>
-          </label>
+          <div class="graph-tools" id="graph-tools">
+            <label for="depth">Profundidade
+              <select id="depth">
+                <option value="0">Só a tabela</option>
+                <option value="1" selected>1 vínculo</option>
+                <option value="2">2 vínculos</option>
+                <option value="3">3 vínculos</option>
+              </select>
+            </label>
+            <button type="button" id="zoom-out" aria-label="Diminuir zoom">−</button>
+            <button type="button" id="zoom-in" aria-label="Aumentar zoom">+</button>
+            <output id="zoom-level" class="muted" aria-label="Zoom atual">100%</output>
+            <button type="button" id="fit">Enquadrar</button>
+          </div>
         </div>
-        <div class="viewport" id="graph"></div>
+        <div class="viewport" id="graph">
+          <canvas id="network" tabindex="0" aria-label="Grafo de chaves estrangeiras" aria-describedby="graph-tip">
+            Use a lista de tabelas para explorar as relações.
+          </canvas>
+          <p class="muted graph-tip" id="graph-tip">Clique em um nó ou vínculo para ver os detalhes. Arraste para mover e use a roda para ampliar.</p>
+          <p class="graph-tip" id="selected-link" aria-live="polite" hidden></p>
+        </div>
         <noscript><p class="blank">Ative o JavaScript do navegador para navegar no grafo.</p></noscript>
       </section>
       <section class="panel details" id="details" aria-label="Detalhes da tabela"></section>
@@ -169,12 +188,18 @@
     const filter = get("filter");
     const depth = get("depth");
     const tableList = get("table-list");
+    const highlightList = get("highlights");
     const graph = get("graph");
+    const canvas = get("network");
+    const ctx = canvas.getContext("2d");
     const details = get("details");
     const relations = get("relations");
+    const relationButtons = new Map();
     const comparison = data.comparison;
     const changes = comparison ? comparison.changes : [];
     const byName = new Map(data.tables.map(table => [table.name, table]));
+    const highlights = data.highlights || [];
+    const mainTables = new Map(highlights.map(table => [table.name, table]));
     const adjacency = new Map(data.tables.map(table => [table.name, []]));
     const tableChanges = new Map();
     const objectChanges = new Map();
@@ -225,12 +250,6 @@
       return node;
     }
 
-    function svgNode(tag, attributes) {
-      const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
-      for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
-      return node;
-    }
-
     const fold = value => value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
     const searchable = data.tables.map(table => ({
       name: table.name,
@@ -240,17 +259,34 @@
 
     function visibleNames() {
       const term = fold(search.value.trim());
-      return searchable.filter(table => {
+      const names = searchable.filter(table => {
         const status = tableChanges.get(table.name);
         const matches = filter.value === "changed" ? Boolean(status) : status === filter.value;
         return (!filter.value || matches) && table.text.includes(term);
       }).map(table => table.name);
+      const exact = names.findIndex(name => fold(name) === term);
+      if (exact > 0) names.unshift(...names.splice(exact, 1));
+      return names;
     }
 
     function choose(name, origin) {
       selected = name;
       render();
-      origin.querySelector("[aria-current='true']")?.focus({preventScroll: true});
+      if (origin === canvas) canvas.focus({preventScroll: true});
+      else origin.querySelector("[aria-current='true']")?.focus({preventScroll: true});
+    }
+
+    function drawHighlights() {
+      const nodes = highlights.map(table => {
+        const button = element("button", table.name, "result");
+        button.type = "button";
+        if (table.name === selected) button.setAttribute("aria-current", "true");
+        button.append(element("small", `${table.degree} vizinhas · ${table.incoming} referenciam esta · ${table.outgoing} referenciadas`));
+        button.addEventListener("click", () => choose(table.name, highlightList));
+        return button;
+      });
+      if (!nodes.length) nodes.push(element("p", "Nenhum vínculo entre tabelas deste catálogo.", "muted"));
+      highlightList.replaceChildren(...nodes);
     }
 
     function drawList(names) {
@@ -288,81 +324,396 @@
       return {distance, links: [...touched].filter(link => distance.has(link.source) && distance.has(link.target))};
     }
 
-    function drawGraph(section) {
-      const cardWidth = 195, cardHeight = 68, laneWidth = 264, gap = 18;
-      const lanes = new Map();
+    function networkLayout(section) {
+      const levels = new Map();
       for (const [name, level] of section.distance) {
-        if (!lanes.has(level)) lanes.set(level, []);
-        lanes.get(level).push(name);
+        if (!levels.has(level)) levels.set(level, []);
+        levels.get(level).push(name);
       }
-      const largest = Math.max(...[...lanes.values()].map(lane => lane.length));
-      const height = Math.max(170, largest * (cardHeight + gap) + 36);
-      const width = (lanes.size - 1) * laneWidth + cardWidth + 85;
+      const spread = Math.sqrt(section.distance.size);
       const points = new Map();
-      for (const [level, names] of lanes) {
-        const top = (height - names.length * (cardHeight + gap) + gap) / 2;
+      for (const [level, names] of levels) {
         names.sort().forEach((name, index) => {
-          points.set(name, {x: 38 + level * laneWidth, y: top + index * (cardHeight + gap)});
+          const angle = index * 2.399963 + level * .9;
+          const radius = level ? (55 + spread * (7 + 6 * level)) * (.68 + .62 * (index + .5) / names.length) : 0;
+          const x = Math.cos(angle) * radius, y = Math.sin(angle) * radius;
+          const peers = new Set((adjacency.get(name) || []).map(link => link.source === name ? link.target : link.source));
+          peers.delete(name);
+          points.set(name, {
+            name, x, y, startX: x, startY: y, fixed: level === 0,
+            radius: Math.min(9, 3 + Math.sqrt(peers.size) * .7),
+          });
         });
       }
-      const board = element("div", "", "board");
-      board.style.width = width + "px";
-      board.style.height = height + "px";
-      const svg = svgNode("svg", {class: "edges", width, height, "aria-hidden": "true"});
-      const defs = svgNode("defs", {});
-      const arrow = svgNode("marker", {
-        id: "arrow", viewBox: "0 0 10 10", refX: 8, refY: 5,
-        markerWidth: 6, markerHeight: 6, orient: "auto",
-      });
-      arrow.append(svgNode("path", {d: "M 0 0 L 10 5 L 0 10 Z", fill: "#537568"}));
-      defs.append(arrow);
-      svg.append(defs);
-      const offsets = new Map();
-      for (const link of section.links) {
-        const a = points.get(link.source), b = points.get(link.target);
-        const pair = JSON.stringify([link.source, link.target].sort());
-        const count = offsets.get(pair) || 0;
-        offsets.set(pair, count + 1);
-        const offset = [0, 9, -9, 18, -18, 25, -25][count % 7];
-        const forward = a.x <= b.x;
-        const x1 = a.x + (forward ? cardWidth : 0);
-        const x2 = b.x + (forward && a.x !== b.x ? 0 : cardWidth);
-        const y1 = a.y + cardHeight / 2 + offset;
-        const y2 = b.y + cardHeight / 2 + offset;
-        let curve;
-        if (a === b) {
-          curve = `M ${x1} ${y1 - 12} C ${x1 + 36} ${y1 - 20}, ${x1 + 36} ${y1 + 20}, ${x1 + 2} ${y1 + 12}`;
-        } else if (a.x === b.x) {
-          const bend = x1 + 24 + Math.abs(offset);
-          curve = `M ${x1} ${y1} C ${bend} ${y1}, ${bend} ${y2}, ${x2 + 2} ${y2}`;
-        } else {
-          const middle = (x1 + x2) / 2;
-          const end = x2 + (forward ? -2 : 2);
-          curve = `M ${x1} ${y1} C ${middle} ${y1}, ${middle} ${y2}, ${end} ${y2}`;
+      const nodes = [...points.values()];
+      const edges = section.links.map(link => ({
+        link, source: points.get(link.source), target: points.get(link.target),
+        status: objectStatus(link.source, "foreign_keys", link.name),
+      }));
+      const coincident = new Map();
+      for (const edge of edges) {
+        const key = JSON.stringify([edge.source.name, edge.target.name].sort());
+        if (!coincident.has(key)) coincident.set(key, []);
+        coincident.get(key).push(edge);
+      }
+      for (const group of coincident.values()) {
+        group.forEach((edge, index) => {
+          edge.lane = edge.source === edge.target ? index : index - (group.length - 1) / 2;
+        });
+      }
+      const ticks = Math.min(48, Math.max(6, Math.floor(42000 / Math.max(1, nodes.length))));
+      for (let tick = 0; tick < ticks; tick++) {
+        const cells = new Map();
+        for (const node of nodes) {
+          node.dx = (node.startX - node.x) * .045;
+          node.dy = (node.startY - node.y) * .045;
+          node.cellX = Math.floor(node.x / 44);
+          node.cellY = Math.floor(node.y / 44);
+          const key = node.cellX + "," + node.cellY;
+          if (!cells.has(key)) cells.set(key, []);
+          cells.get(key).push(node);
         }
-        const kind = objectStatus(link.source, "foreign_keys", link.name);
-        svg.append(svgNode("path", {d: curve, class: "edge " + kind, "marker-end": "url(#arrow)"}));
+        for (const node of nodes) {
+          if (node.fixed) continue;
+          for (let x = node.cellX - 1; x <= node.cellX + 1; x++) {
+            for (let y = node.cellY - 1; y <= node.cellY + 1; y++) {
+              for (const other of cells.get(x + "," + y) || []) {
+                const dx = node.x - other.x, dy = node.y - other.y;
+                const distance2 = dx * dx + dy * dy;
+                if (distance2 <= 0 || distance2 >= 44 * 44) continue;
+                const distance = Math.sqrt(distance2);
+                const push = (44 - distance) * .135 / distance;
+                node.dx += dx * push;
+                node.dy += dy * push;
+              }
+            }
+          }
+        }
+        for (const {source, target} of edges) {
+          const dx = target.x - source.x, dy = target.y - source.y;
+          const distance = Math.hypot(dx, dy);
+          if (distance === 0) continue;
+          const pull = Math.min(2.2, Math.max(-1.4, (distance - 40 - spread * 9) * .016)) / distance;
+          source.dx += dx * pull;
+          source.dy += dy * pull;
+          target.dx -= dx * pull;
+          target.dy -= dy * pull;
+        }
+        for (const node of nodes) {
+          if (node.fixed) continue;
+          node.x += Math.max(-7, Math.min(7, node.dx));
+          node.y += Math.max(-7, Math.min(7, node.dy));
+        }
       }
-      board.append(svg);
-      for (const [name, point] of points) {
-        const table = byName.get(name);
-        const status = tableChanges.get(name) || "";
-        const button = element("button", "", "node " + status);
-        button.type = "button";
-        button.title = name;
-        button.style.cssText = `left:${point.x}px;top:${point.y}px;width:${cardWidth}px;height:${cardHeight}px`;
-        if (name === selected) button.setAttribute("aria-current", "true");
-        button.append(element("strong", name));
-        const info = table ? (table.pk.length ? "PK " + table.pk.join(", ") : "Sem PK declarada") : "Fora do catálogo";
-        button.append(element("small", status ? changeLabels[status] + " · " + info : info));
-        button.addEventListener("click", () => choose(name, graph));
-        board.append(button);
-      }
-      graph.replaceChildren(board);
-      graph.scrollTop = Math.max(0, points.get(selected).y + cardHeight / 2 - graph.clientHeight / 2);
-      graph.scrollLeft = 0;
-      get("graph-caption").textContent = `${section.distance.size} tabelas · ${section.links.length} vínculos · FK aponta para a tabela referenciada`;
+      return {nodes, edges};
     }
+
+    let network = {nodes: [], edges: []};
+    let networkKey = "";
+    let hovered = null;
+    let activeLink = null;
+    let drag = null;
+    let frame = 0;
+    const view = {width: 0, height: 0, ratio: 1, zoom: 1, x: 0, y: 0};
+    const screen = node => ({x: view.x + node.x * view.zoom, y: view.y + node.y * view.zoom});
+    const radiusOf = node => node.name === selected ? 8 : Math.max(2.3, node.radius * Math.sqrt(view.zoom));
+    const changeColor = status => status === "changed" ? "#9a621a" : status === "added" ? "#178060" : "";
+
+    function fitNetwork() {
+      let rx = 50, ry = 50;
+      for (const node of network.nodes) {
+        rx = Math.max(rx, Math.abs(node.x) + 28);
+        ry = Math.max(ry, Math.abs(node.y) + 28);
+      }
+      view.zoom = Math.max(.045, Math.min(1.5, view.width / (rx * 2), view.height / (ry * 2)));
+      view.x = view.width / 2;
+      view.y = view.height / 2;
+      get("zoom-level").value = Math.round(view.zoom * 100) + "%";
+      repaint();
+    }
+
+    function resizeCanvas() {
+      const width = canvas.clientWidth, height = canvas.clientHeight;
+      if (!width || !height || (width === view.width && height === view.height)) return;
+      view.ratio = Math.min(window.devicePixelRatio || 1, 2);
+      view.x += (width - view.width) / 2;
+      view.y += (height - view.height) / 2;
+      view.width = width;
+      view.height = height;
+      canvas.width = Math.round(width * view.ratio);
+      canvas.height = Math.round(height * view.ratio);
+      repaint();
+    }
+
+    function edgeRoute(edge) {
+      const a = screen(edge.source), b = screen(edge.target);
+      if (edge.source === edge.target) {
+        const radius = radiusOf(edge.source) * .9 + 3 + edge.lane * 12;
+        return {a, b, loop: {x: a.x + radius, y: a.y - radius, radius}};
+      }
+      if (!edge.lane) return {a, b};
+      const dx = b.x - a.x, dy = b.y - a.y;
+      const length = Math.hypot(dx, dy);
+      if (!length) return {a, b};
+      const direction = edge.source.name < edge.target.name ? 1 : -1;
+      const offset = edge.lane * direction * 26 / length;
+      return {a, b, control: {x: (a.x + b.x) / 2 - dy * offset, y: (a.y + b.y) / 2 + dx * offset}};
+    }
+
+    function drawLink(edge, active) {
+      const {a, b, loop, control} = edgeRoute(edge);
+      const chosen = edge.link === activeLink;
+      const color = chosen ? "#9a621a" : changeColor(edge.status) || "#426d5d";
+      const background = network.edges.length > 1000 ? .055 : network.edges.length > 450 ? .1 : .21;
+      ctx.globalAlpha = chosen ? 1 : active ? .85 : edge.status ? .46 : background;
+      ctx.lineWidth = chosen ? 2.5 : active ? 1.6 : .8;
+      ctx.strokeStyle = color;
+      ctx.beginPath();
+      if (loop) {
+        ctx.arc(loop.x, loop.y, loop.radius, 0, Math.PI * 2);
+      } else {
+        ctx.moveTo(a.x, a.y);
+        if (control) ctx.quadraticCurveTo(control.x, control.y, b.x, b.y);
+        else ctx.lineTo(b.x, b.y);
+      }
+      ctx.stroke();
+      if (loop) return;
+      const tangent = control || a;
+      const dx = b.x - tangent.x, dy = b.y - tangent.y;
+      const length = Math.hypot(dx, dy), margin = radiusOf(edge.target) + 2;
+      const span = control ? Math.hypot(b.x - a.x, b.y - a.y) : length;
+      if (!length || span <= margin + radiusOf(edge.source) + 7 ||
+          (!chosen && !active && view.zoom < .75)) return;
+      const ux = dx / length, uy = dy / length;
+      const x = b.x - ux * margin, y = b.y - uy * margin;
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(x - ux * 6 - uy * 2.8, y - uy * 6 + ux * 2.8);
+      ctx.lineTo(x - ux * 6 + uy * 2.8, y - uy * 6 - ux * 2.8);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    function paint() {
+      frame = 0;
+      if (!ctx) return;
+      ctx.setTransform(view.ratio, 0, 0, view.ratio, 0, 0);
+      ctx.clearRect(0, 0, view.width, view.height);
+      const emphasis = hovered || (network.nodes.length < 60 ? selected : null);
+      const activeEdges = network.edges.filter(edge => edge.link !== activeLink &&
+        (edge.source.name === emphasis || edge.target.name === emphasis));
+      const activeSet = new Set(activeEdges);
+      network.edges.forEach(edge => { if (!activeSet.has(edge) && edge.link !== activeLink) drawLink(edge, false); });
+      activeEdges.forEach(edge => drawLink(edge, true));
+      if (activeLink) {
+        const chosen = network.edges.find(edge => edge.link === activeLink);
+        if (chosen) drawLink(chosen, true);
+      }
+      ctx.globalAlpha = 1;
+      const labeled = [];
+      for (const node of network.nodes) {
+        const p = screen(node), radius = radiusOf(node);
+        const principal = mainTables.has(node.name);
+        const active = node.name === selected || node.name === hovered;
+        if (p.x < -12 || p.y < -12 || p.x > view.width + 12 || p.y > view.height + 12) continue;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
+        ctx.fillStyle = node.name === selected ? "#134a37" : changeColor(tableChanges.get(node.name)) ||
+          (principal ? "#286e54" : byName.has(node.name) ? "#5d8f7b" : "#a69880");
+        ctx.fill();
+        if (principal || active) {
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, radius + 2.9, 0, Math.PI * 2);
+          ctx.strokeStyle = active ? "#134a37" : "#78a890";
+          ctx.lineWidth = active ? 1.7 : 1.1;
+          ctx.stroke();
+        }
+        if (active || (principal && view.zoom >= .5) || (network.nodes.length <= 25 && view.zoom >= 1)) {
+          labeled.push({node, p, radius, active});
+        }
+      }
+      labeled.sort((a, b) => Number(a.active) - Number(b.active));
+      for (const {node, p, radius, active} of labeled) {
+        const text = node.name.length > 46 ? node.name.slice(0, 45) + "…" : node.name;
+        ctx.font = (active ? "650 " : "500 ") + '12px "Instrument Sans", Inter, system-ui, sans-serif';
+        ctx.textBaseline = "middle";
+        const width = ctx.measureText(text).width;
+        const x = Math.max(4, Math.min(p.x + radius + 7, view.width - width - 8));
+        ctx.fillStyle = "#f5f8f2eb";
+        ctx.fillRect(x - 3, p.y - 8, width + 6, 16);
+        ctx.fillStyle = active ? "#193b2d" : "#456555";
+        ctx.fillText(text, x, p.y);
+      }
+    }
+
+    function repaint() {
+      if (!frame) frame = requestAnimationFrame(paint);
+    }
+
+    function drawGraph(section) {
+      const key = JSON.stringify([selected, depth.value]);
+      if (networkKey !== key) {
+        networkKey = key;
+        network = networkLayout(section);
+        hovered = null;
+        inspectLink(null);
+        canvas.style.cursor = "";
+        canvas.removeAttribute("title");
+        resizeCanvas();
+        fitNetwork();
+      }
+      get("graph-caption").textContent = `${selected} · ${section.distance.size} tabelas · ${section.links.length} vínculos`;
+    }
+
+    function zoomAt(factor, x = view.width / 2, y = view.height / 2) {
+      if (!network.nodes.length) return;
+      const scale = Math.max(.035, Math.min(5, view.zoom * factor));
+      const ratio = scale / view.zoom;
+      view.x = x + (view.x - x) * ratio;
+      view.y = y + (view.y - y) * ratio;
+      view.zoom = scale;
+      get("zoom-level").value = Math.round(scale * 100) + "%";
+      repaint();
+    }
+
+    function pointer(event) {
+      const bounds = canvas.getBoundingClientRect();
+      return {x: event.clientX - bounds.left, y: event.clientY - bounds.top};
+    }
+
+    function closestNode(point) {
+      let closest = null, best = Infinity;
+      for (const node of network.nodes) {
+        const at = screen(node);
+        const distance = Math.hypot(point.x - at.x, point.y - at.y);
+        if (distance <= Math.max(8, radiusOf(node) + 3) && distance < best) {
+          closest = node;
+          best = distance;
+        }
+      }
+      return closest;
+    }
+
+    function segmentDistance(point, a, b) {
+      const dx = b.x - a.x, dy = b.y - a.y;
+      const length2 = dx * dx + dy * dy;
+      if (!length2) return Math.hypot(point.x - a.x, point.y - a.y);
+      const projection = ((point.x - a.x) * dx + (point.y - a.y) * dy) / length2;
+      const t = Math.max(0, Math.min(1, projection));
+      return Math.hypot(point.x - a.x - t * dx, point.y - a.y - t * dy);
+    }
+
+    function routeDistance(point, route) {
+      const {a, b, loop, control} = route;
+      if (loop) return Math.abs(Math.hypot(point.x - loop.x, point.y - loop.y) - loop.radius);
+      if (!control) return segmentDistance(point, a, b);
+      // Aproxima a mesma curva quadrática desenhada no Canvas, apenas no clique.
+      let previous = a, nearest = Infinity;
+      for (let i = 1; i <= 16; i++) {
+        const t = i / 16, u = 1 - t;
+        const next = {
+          x: u * u * a.x + 2 * u * t * control.x + t * t * b.x,
+          y: u * u * a.y + 2 * u * t * control.y + t * t * b.y,
+        };
+        nearest = Math.min(nearest, segmentDistance(point, previous, next));
+        previous = next;
+      }
+      return nearest;
+    }
+
+    function closestLink(point) {
+      let best = 6, link = null;
+      for (const edge of network.edges) {
+        const distance = routeDistance(point, edgeRoute(edge));
+        if (distance < best) {
+          link = edge.link;
+          best = distance;
+        }
+      }
+      return link;
+    }
+
+    function inspectLink(link) {
+      relationButtons.get(activeLink)?.setAttribute("aria-pressed", "false");
+      activeLink = link;
+      relationButtons.get(activeLink)?.setAttribute("aria-pressed", "true");
+      const message = get("selected-link");
+      message.hidden = !link;
+      message.textContent = link
+        ? `${link.source} → ${link.target} · ${link.name} · ${link.pairs.map(pair => pair.join(" → ")).join(", ")} · pais por filho ${link.parents} · filhos por pai ${link.children}`
+        : "";
+      repaint();
+    }
+
+    function setHover(node) {
+      const name = node ? node.name : null;
+      if (name === hovered) return;
+      hovered = name;
+      canvas.style.cursor = name ? "pointer" : "";
+      if (name) canvas.title = name;
+      else canvas.removeAttribute("title");
+      repaint();
+    }
+
+    canvas.addEventListener("wheel", event => {
+      event.preventDefault();
+      const point = pointer(event);
+      zoomAt(event.deltaY < 0 ? 1.16 : 1 / 1.16, point.x, point.y);
+    }, {passive: false});
+    canvas.addEventListener("pointerdown", event => {
+      if (event.button !== 0 || drag) return;
+      canvas.setPointerCapture(event.pointerId);
+      drag = {id: event.pointerId, start: pointer(event), x: view.x, y: view.y, moved: false};
+    });
+    canvas.addEventListener("pointermove", event => {
+      const point = pointer(event);
+      if (!drag) {
+        setHover(closestNode(point));
+        return;
+      }
+      if (drag.id !== event.pointerId) return;
+      const dx = point.x - drag.start.x, dy = point.y - drag.start.y;
+      if (!drag.moved && Math.hypot(dx, dy) < 4) return;
+      drag.moved = true;
+      setHover(null);
+      canvas.classList.add("dragging");
+      view.x = drag.x + dx;
+      view.y = drag.y + dy;
+      repaint();
+    });
+    function endDrag(event) {
+      if (!drag || drag.id !== event.pointerId) return;
+      const pressed = drag;
+      drag = null;
+      canvas.classList.remove("dragging");
+      if (event.type === "pointerup" && !pressed.moved) {
+        const point = pointer(event);
+        const node = closestNode(point);
+        if (node) choose(node.name, canvas);
+        else inspectLink(closestLink(point));
+      }
+    }
+    canvas.addEventListener("pointerup", endDrag);
+    canvas.addEventListener("pointercancel", endDrag);
+    canvas.addEventListener("lostpointercapture", endDrag);
+    canvas.addEventListener("pointerleave", () => { if (!drag) setHover(null); });
+    canvas.addEventListener("keydown", event => {
+      const offsets = {ArrowLeft: [35, 0], ArrowRight: [-35, 0], ArrowUp: [0, 35], ArrowDown: [0, -35]};
+      if (Object.hasOwn(offsets, event.key)) {
+        view.x += offsets[event.key][0];
+        view.y += offsets[event.key][1];
+        repaint();
+      } else if (event.key === "+" || event.key === "=") zoomAt(1.25);
+      else if (event.key === "-") zoomAt(.8);
+      else if (event.key === "0") fitNetwork();
+      else return;
+      event.preventDefault();
+    });
+    get("zoom-in").addEventListener("click", () => zoomAt(1.25));
+    get("zoom-out").addEventListener("click", () => zoomAt(.8));
+    get("fit").addEventListener("click", fitNetwork);
+    new ResizeObserver(resizeCanvas).observe(canvas);
 
     function drawDetails() {
       const table = byName.get(selected);
@@ -372,6 +723,10 @@
         return;
       }
       details.append(element("p", table.pk.length ? "Chave primária · " + table.pk.join(", ") : "Sem chave primária declarada", "muted"));
+      const principal = mainTables.get(selected);
+      if (principal) {
+        details.append(element("p", `Principal por FKs · ${principal.degree} tabelas vizinhas distintas`, "flag added"));
+      }
       const grid = element("table", "", "columns");
       const head = grid.createTHead().insertRow();
       for (const name of ["Coluna", "Tipo", "Aceita NULL", "Mudança"]) head.append(element("th", name));
@@ -388,11 +743,17 @@
 
     function drawRelations(links) {
       relations.replaceChildren();
+      relationButtons.clear();
       get("relations-panel").hidden = !links.length;
       for (const link of links) {
         const status = objectStatus(link.source, "foreign_keys", link.name);
         const row = element("article", "", "relation " + status);
-        row.append(element("strong", link.source + " → " + link.target));
+        const button = element("button", link.source + " → " + link.target);
+        button.type = "button";
+        button.setAttribute("aria-pressed", String(activeLink === link));
+        button.addEventListener("click", () => inspectLink(link));
+        relationButtons.set(link, button);
+        row.append(button);
         if (status) row.append(element("span", " · " + changeLabels[status], "flag"));
         row.append(element("p", link.name + " · " + link.pairs.map(pair => pair.join(" → ")).join(", "), "key"));
         row.append(element("p", "Pais por filho " + link.parents + " · Filhos por pai " + link.children, "muted"));
@@ -438,8 +799,13 @@
     function render() {
       const names = visibleNames();
       drawList(names);
+      drawHighlights();
+      graph.hidden = !selected;
+      for (const control of get("graph-tools").querySelectorAll("button, select")) control.disabled = !selected;
       if (!selected) {
-        graph.replaceChildren();
+        networkKey = "";
+        network = {nodes: [], edges: []};
+        inspectLink(null);
         details.hidden = true;
         drawRelations([]);
         get("graph-caption").textContent = "Selecione uma tabela";
@@ -454,7 +820,9 @@
 
     function filterSelection() {
       const names = visibleNames();
-      if (!names.includes(selected)) selected = names[0] || null;
+      const term = fold(search.value.trim());
+      const exact = names.find(name => fold(name) === term);
+      if (exact || !names.includes(selected)) selected = exact || names[0] || null;
       render();
     }
 
@@ -464,6 +832,7 @@
     filter.addEventListener("change", filterSelection);
     depth.addEventListener("change", render);
     drawChanges();
+    selected = highlights[0]?.name || null;
     filterSelection();
   </script>
 </body>

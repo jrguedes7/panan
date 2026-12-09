@@ -4,16 +4,27 @@ A skill segue o formato Agent Skills. A pasta `panan/` contém o `SKILL.md`, as 
 
 ## Instalar a partir do Git com npx
 
-O comando usa o instalador `skills` da Vercel, distribuído pelo npm. Publique o diretório da skill no GitHub. O instalador busca os arquivos diretamente do Git. Para a versão atual do instalador, tenha Node.js 22.20 ou mais recente. [Documentação do instalador](https://github.com/vercel-labs/skills#install-a-skill)
+O comando usa o instalador `skills` da Vercel, distribuído pelo npm. Publique o diretório da skill no GitHub. O instalador busca os arquivos diretamente do Git. Para a versão atual do instalador, tenha Node.js 22.20 ou mais recente. Os comandos fixam a versão do instalador para que o npx não execute automaticamente uma publicação nova dele. Para trocar de versão, revise as notas do instalador e altere o número nos comandos. [Documentação do instalador](https://github.com/vercel-labs/skills#install-a-skill)
 
 Rode os comandos no projeto em que deseja usar a skill. A URL aponta para a pasta instalável no repositório.
 
 ```sh
-npx skills add https://github.com/jrguedes7/panan/tree/main/panan --list
-npx skills add https://github.com/jrguedes7/panan/tree/main/panan --skill panan -a codex
+npx skills@1.10.1 add https://github.com/jrguedes7/panan/tree/main/panan --list
+npx skills@1.10.1 add https://github.com/jrguedes7/panan/tree/main/panan --skill panan -a codex
 ```
 
 Para Claude Code, use `-a claude-code`. Para disponibilizar a skill em todos os projetos do seu usuário, acrescente `-g` no comando de instalação. Para uma revisão específica, use a URL da tag criada no Git. Repositórios privados usam a autenticação Git já configurada no cliente. [Referência de fontes e opções](https://github.com/vercel-labs/skills/blob/main/docs/commands.md#skills-add)
+
+### Instalar uma versão estável
+
+Use a tag de uma versão publicada para reproduzir a instalação. Troque `v0.1.0` pela tag desejada. [Versões da Panan](https://github.com/jrguedes7/panan/releases)
+
+```sh
+npx skills@1.10.1 add https://github.com/jrguedes7/panan/tree/v0.1.0/panan --skill panan -a codex
+npx skills@1.10.1 add https://github.com/jrguedes7/panan/tree/v0.1.0/panan-ticket --skill panan-ticket -a codex
+```
+
+Para avançar uma instalação fixada para outra versão estável, repita o comando com a nova tag e preserve o escopo original, por projeto ou global. O comando `update` usa a referência que ficou registrada na instalação.
 
 ## Instalar a Panan Ticket
 
@@ -22,8 +33,8 @@ Use a Panan Ticket quando o ticket for a própria demanda e o trabalho precisar 
 Os comandos abaixo exigem que a revisão com `panan-ticket/` esteja publicada em `main`. Execute o primeiro na raiz do projeto em que deseja usar a skill ou use o segundo para disponibilizá-la em todos os seus projetos. Para Claude Code, use `-a claude-code` em qualquer um deles.
 
 ```sh
-npx skills add https://github.com/jrguedes7/panan/tree/main/panan-ticket --skill panan-ticket -a codex
-npx skills add https://github.com/jrguedes7/panan/tree/main/panan-ticket --skill panan-ticket -a codex -g
+npx skills@1.10.1 add https://github.com/jrguedes7/panan/tree/main/panan-ticket --skill panan-ticket -a codex
+npx skills@1.10.1 add https://github.com/jrguedes7/panan/tree/main/panan-ticket --skill panan-ticket -a codex -g
 ```
 
 Para instalar a partir de uma cópia local, copie a pasta `panan-ticket/` inteira para o diretório de skills do cliente na tabela abaixo. Preserve a estrutura, com `SKILL.md` diretamente em `panan-ticket/`. Depois, invoque `$panan-ticket` no Codex ou `/panan-ticket` no Claude Code e informe o ticket.
@@ -55,6 +66,7 @@ if (Test-Path -LiteralPath $destino) {
 
 $arquivos = @(
     'SKILL.md'
+    'LICENSE'
     'agents/openai.yaml'
     'assets/grafo.html'
     'references/catalogo.md'
@@ -85,7 +97,7 @@ No macOS ou Linux, crie a pasta no destino da tabela e copie os mesmos arquivos 
 
 1. Localize a instalação anterior. Confira o caminho na lista de skills do cliente quando disponível. Neste ambiente, a primeira versão foi instalada em `~/.codex/skills/investigar-dados`.
 2. Mova a pasta da versão anterior para um local de backup **fora das pastas de descoberta**. Assim o cliente encontra uma única cópia da skill. Se a instalação nova falhar, guarde a cópia parcial fora dessas pastas também.
-3. Instale a fonte atual em um dos destinos documentados e confirme qual versão o cliente carregou. Para instalações feitas via `npx skills add`, use `npx skills update panan` para buscar revisões da fonte registrada. Para voltar a uma revisão específica, instale a partir da tag correspondente ou restaure o backup ao destino original após retirar a instalação atual das pastas de descoberta. [Comando de atualização](https://github.com/vercel-labs/skills/blob/main/docs/commands.md#skills-update)
+3. Instale a fonte atual em um dos destinos documentados e confirme qual versão o cliente carregou. Para instalações feitas via `npx skills@1.10.1 add`, use `npx skills@1.10.1 update panan` para buscar revisões da fonte registrada. Para voltar a uma revisão específica, instale a partir da tag correspondente ou restaure o backup ao destino original após retirar a instalação atual das pastas de descoberta. [Comando de atualização](https://github.com/vercel-labs/skills/blob/main/docs/commands.md#skills-update)
 
 O histórico de catálogo e os achados privados ficam no diretório autorizado para cada projeto. Mantenha esses arquivos nos caminhos persistentes já usados pela Panan.
 
@@ -93,11 +105,17 @@ O histórico de catálogo e os achados privados ficam no diretório autorizado p
 
 A cada chamada, a Panan e a Panan Ticket tentam comparar a cópia usada com a pasta correspondente na branch `main` de `jrguedes7/panan`. A checagem usa Python 3.8+ e uma consulta de leitura à árvore pública do GitHub. Alterações no README ou na outra skill ficam fora dessa comparação. Se a instalação guardar a revisão original da pasta, o aviso distingue uma atualização publicada de uma diferença só na cópia local. Sem esse ponteiro, o aviso informa apenas que há diferença e sugere revisar a origem. A investigação ou o fluxo do ticket pode continuar quando a checagem ficar indisponível. [API de árvores do GitHub](https://docs.github.com/en/rest/git/trees#get-a-tree)
 
+A árvore pública fica em cache por até um dia, em `%LOCALAPPDATA%\panan` no Windows ou em `~/.cache/panan` nos demais sistemas. A comparação com os arquivos locais continua a cada chamada. Havendo divergência com o cache, o verificador consulta o GitHub novamente antes de avisar. Uma publicação pode levar até um dia para ser percebida se o cache ainda corresponder à cópia local. O aviso desta versão acompanha a `main`, inclusive quando a instalação está fixada em uma tag. Para desligar a consulta à rede, defina a variável abaixo. A checagem passa a retornar `desativada`.
+
+```sh
+export PANAN_VERIFICAR_ATUALIZACAO=0
+```
+
 Ao receber o aviso, revise a publicação e, se quiser alinhar a instalação global, rode apenas o comando da skill que deseja atualizar. Para uma instalação por projeto, use `-p` no lugar de `-g`. [Comando de atualização](https://github.com/vercel-labs/skills/blob/main/docs/commands.md#skills-update)
 
 ```sh
-npx skills update panan -g
-npx skills update panan-ticket -g
+npx skills@1.10.1 update panan -g
+npx skills@1.10.1 update panan-ticket -g
 ```
 
 ## Verificar a instalação

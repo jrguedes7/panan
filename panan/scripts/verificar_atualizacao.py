@@ -2,7 +2,10 @@
 
 import hashlib
 import json
+import os
 import re
+import tempfile
+import time
 from pathlib import Path, PurePosixPath
 from urllib.request import Request, urlopen
 
@@ -12,6 +15,9 @@ REF = "main"
 PUBLIC_URL = f"https://github.com/{SOURCE}/tree/{REF}/"
 TREE_URL = f"https://api.github.com/repos/{SOURCE}/git/trees/{REF}?recursive=1"
 SKILLS = {"panan", "panan-ticket"}
+CACHE_SECONDS = 24 * 60 * 60
+DISABLE = "PANAN_VERIFICAR_ATUALIZACAO"
+OFF_VALUES = {"0", "false", "off", "nao", "não"}
 IGNORED = {"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache",
            ".DS_Store", "Thumbs.db", "metadata.json"}
 
@@ -31,6 +37,44 @@ def fetch_tree():
     })
     with urlopen(request, timeout=5) as response:
         return json.load(response)
+
+
+def cache_file():
+    base = os.environ.get("LOCALAPPDATA" if os.name == "nt" else "XDG_CACHE_HOME")
+    folder = Path(base) if base else Path.home() / ".cache"
+    return folder / "panan" / "arvore-publicada.json"
+
+
+def complete_tree(payload):
+    return (isinstance(payload, dict) and payload.get("truncated") is False
+            and isinstance(payload.get("tree"), list))
+
+
+def cached_tree(fetch=fetch_tree, cache=None, now=time.time, *, refresh=False):
+    """Reaproveita por um dia a árvore pública já lida. Sem cache válido, consulta o GitHub."""
+    cache = cache or cache_file()
+    moment = now()
+    if not refresh:
+        try:
+            stored = json.loads(cache.read_text(encoding="utf-8"))
+            age = moment - stored["fetched_at"]
+            if stored["url"] == TREE_URL and 0 <= age < CACHE_SECONDS and complete_tree(stored["tree"]):
+                return stored["tree"]
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+    payload = fetch()
+    if complete_tree(payload):
+        temp = None
+        try:
+            cache.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            fd, temp = tempfile.mkstemp(prefix=".arvore-", dir=str(cache.parent))
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                json.dump({"url": TREE_URL, "fetched_at": moment, "tree": payload}, stream)
+            os.replace(temp, cache)
+        except OSError:
+            if temp and os.path.exists(temp):
+                os.unlink(temp)
+    return payload
 
 
 def remote_manifest(payload, skill):
@@ -146,5 +190,24 @@ def check(root, fetch=fetch_tree):
     return result
 
 
+def main(root=None):
+    root = root or Path(__file__).resolve().parent.parent
+    if os.environ.get(DISABLE, "").strip().lower() in OFF_VALUES:
+        return {"status": "desativada", "url": PUBLIC_URL + root.name}
+
+    requested = False
+
+    def fetch():
+        nonlocal requested
+        requested = True
+        return fetch_tree()
+
+    result = check(root, fetch=lambda: cached_tree(fetch))
+    if not requested and result["status"] in ("atualizacao_disponivel", "alteracao_local", "diferente"):
+        # Uma instalação recente pode ser mais nova que a árvore ainda válida no cache.
+        return check(root, fetch=lambda: cached_tree(fetch, refresh=True))
+    return result
+
+
 if __name__ == "__main__":
-    print(json.dumps(check(Path(__file__).parent.parent)))
+    print(json.dumps(main()))

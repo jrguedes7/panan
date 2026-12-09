@@ -1,4 +1,7 @@
+import base64
+import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -218,6 +221,51 @@ class MapaHtmlTests(unittest.TestCase):
 
         self.assertIn(column, decoded_source(source))
         self.assertFalse(any(tag == "x-panan-probe" for tag, _ in HtmlDocument(source).elements))
+
+    def test_content_policy_blocks_network_and_allows_only_the_template_program(self):
+        origin = self.write_catalog("politica.json", movement_catalog())
+        source = self.export(origin, self.workspace / "politica.html")
+        document = HtmlDocument(source)
+        policies = [attrs.get("content", "") for tag, attrs in document.elements
+                    if tag == "meta" and (attrs.get("http-equiv") or "").lower()
+                    == "content-security-policy"]
+        self.assertEqual(len(policies), 1)
+        program = "".join(document.inline_programs)
+        expected = base64.b64encode(hashlib.sha256(program.encode("utf-8")).digest()).decode()
+        directives = dict(part.strip().split(" ", 1) for part in policies[0].split(";"))
+        self.assertEqual(directives["default-src"], "'none'")
+        self.assertEqual(directives["script-src"], f"'sha256-{expected}'")
+        self.assertNotIn("__PANAN_SCRIPT_HASH__", source)
+
+    def test_sqlite_unnamed_check_expressions_stay_out_of_revision_html(self):
+        fixture = movement_catalog()
+        fixture["scope"]["engine"] = "sqlite"
+        origin = self.write_catalog("catalog.json", fixture)
+        expression = "x <> 'literal-fixture'"
+        changes = {
+            "baseline": "000000000001",
+            "changes": [
+                {"path": ["financeiro.movimento", "checks", f"check({expression})"],
+                 "change": "no_longer_visible", "before": {"definition": expression}},
+                {"path": ["financeiro.movimento", "checks", "validacao_nomeada"],
+                 "change": "added", "after": {"definition": expression}},
+            ],
+        }
+        report = origin.with_name("changes.json")
+        raw = json.dumps(changes)
+        report.write_text(raw, encoding="utf-8")
+        source = self.export(origin, self.workspace / "sem-expressao.html")
+        self.assertNotIn("literal-fixture", decoded_source(source))
+        self.assertIn("CHECK sem nome", decoded_source(source))
+        self.assertIn("validacao_nomeada", decoded_source(source))
+        self.assertEqual(report.read_text(encoding="utf-8"), raw)
+
+    @unittest.skipIf(os.name == "nt", "o Windows não usa os bits de permissão POSIX")
+    def test_output_is_readable_only_by_owner(self):
+        origin = self.write_catalog("privado.json", movement_catalog())
+        output = self.workspace / "privado.html"
+        self.export(origin, output)
+        self.assertEqual(output.stat().st_mode & 0o077, 0)
 
     def test_existing_output_is_preserved(self):
         origin = self.write_catalog("fonte.json", movement_catalog())

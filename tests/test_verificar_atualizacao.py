@@ -164,6 +164,84 @@ class VerificarAtualizacaoTests(unittest.TestCase):
         self.assertIsNone(request.get_header("Authorization"))
         self.assertLessEqual(urlopen.call_args.kwargs["timeout"], 5)
 
+    def counting_fetch(self, payload):
+        calls = []
+
+        def fetch():
+            calls.append(1)
+            return payload
+        return fetch, calls
+
+    def test_cache_reuses_the_public_tree_for_one_day(self):
+        cache = self.home / "cache" / "arvore.json"
+        payload = tree({"SKILL.md": self.markdown})
+        fetch, calls = self.counting_fetch(payload)
+        self.assertEqual(checker.cached_tree(fetch, cache, now=lambda: 1000), payload)
+        self.assertEqual(checker.cached_tree(fetch, cache, now=lambda: 1000 + 3600), payload)
+        self.assertEqual(len(calls), 1)
+        checker.cached_tree(fetch, cache, now=lambda: 1000 + checker.CACHE_SECONDS)
+        self.assertEqual(len(calls), 2)
+
+    def test_corrupt_or_future_cache_is_replaced(self):
+        cache = self.home / "cache" / "arvore.json"
+        payload = tree({"SKILL.md": self.markdown})
+        fetch, calls = self.counting_fetch(payload)
+        cache.parent.mkdir()
+        cache.write_text("parcial", encoding="utf-8")
+        checker.cached_tree(fetch, cache, now=lambda: 5000)
+        checker.cached_tree(fetch, cache, now=lambda: 10)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(json.loads(cache.read_text(encoding="utf-8"))["fetched_at"], 10)
+
+    def test_incomplete_tree_is_not_cached(self):
+        cache = self.home / "cache" / "arvore.json"
+        fetch, calls = self.counting_fetch({"truncated": True, "tree": []})
+        checker.cached_tree(fetch, cache, now=lambda: 1000)
+        checker.cached_tree(fetch, cache, now=lambda: 1001)
+        self.assertEqual(len(calls), 2)
+        self.assertFalse(cache.exists())
+
+    def test_main_uses_the_cache_and_can_be_disabled(self):
+        cache = self.home / "cache" / "arvore.json"
+        content = json.dumps(tree({"SKILL.md": self.markdown})).encode("utf-8")
+        with patch.object(checker, "cache_file", return_value=cache), patch.object(
+            checker, "urlopen", side_effect=lambda *args, **kwargs: io.BytesIO(content)
+        ) as urlopen, patch.dict("os.environ"):
+            checker.os.environ.pop(checker.DISABLE, None)
+            self.assertEqual(checker.main(self.root)["status"], "atualizada")
+            self.assertEqual(checker.main(self.root)["status"], "atualizada")
+            self.assertEqual(urlopen.call_count, 1)
+            with patch.dict("os.environ", {checker.DISABLE: "0"}):
+                result = checker.main(self.root)
+            self.assertEqual(result, {"status": "desativada", "url": checker.PUBLIC_URL + "panan"})
+            self.assertEqual(urlopen.call_count, 1)
+
+    def test_main_refreshes_a_cached_difference_after_installing_an_update(self):
+        cache = self.home / "cache" / "arvore.json"
+        previous = tree({"SKILL.md": b"versao anterior"}, pointer="a" * 40)
+        current = tree({"SKILL.md": self.markdown}, pointer="b" * 40)
+        checker.cached_tree(lambda: previous, cache)
+        self.write_lock("b" * 40)
+
+        with patch.object(checker, "cache_file", return_value=cache), patch.object(
+            checker, "urlopen", side_effect=lambda *args, **kwargs: io.BytesIO(json.dumps(current).encode("utf-8"))
+        ) as urlopen, patch.dict("os.environ", {checker.DISABLE: ""}):
+            self.assertEqual(checker.main(self.root)["status"], "atualizada")
+            self.assertEqual(checker.main(self.root)["status"], "atualizada")
+        urlopen.assert_called_once()
+
+    def test_main_does_not_report_an_unverified_difference_when_offline(self):
+        cache = self.home / "cache" / "arvore.json"
+        previous = tree({"SKILL.md": b"versao anterior"}, pointer="a" * 40)
+        checker.cached_tree(lambda: previous, cache)
+        self.write_lock("b" * 40)
+
+        with patch.object(checker, "cache_file", return_value=cache), patch.object(
+            checker, "urlopen", side_effect=URLError("sem rede")
+        ) as urlopen, patch.dict("os.environ", {checker.DISABLE: ""}):
+            self.assertEqual(checker.main(self.root)["status"], "indisponivel")
+        urlopen.assert_called_once()
+
     def test_both_packages_ship_identical_helper(self):
         helper = Path("scripts") / "verificar_atualizacao.py"
         self.assertEqual((ROOT / "panan" / helper).read_bytes(), (ROOT / "panan-ticket" / helper).read_bytes())

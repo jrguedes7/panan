@@ -16,8 +16,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # Mínimo declarado nas skills. O Python 3.8 não recebe correções desde outubro de 2024.
           - os: ubuntu-22.04
             python: '3.8'
+          - os: ubuntu-latest
+            python: '3.x'
           - os: windows-latest
             python: '3.12'
     env:
@@ -25,10 +28,11 @@ jobs:
       INVESTIGAR_PG_URL: ''
       PYTHONDONTWRITEBYTECODE: '1'
     steps:
-      - uses: actions/checkout@v7
+      # Actions fixadas por commit; o Dependabot propõe as atualizações.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python }}
       - name: Testar os utilitários e as cópias do verificador de atualização

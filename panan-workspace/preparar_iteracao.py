@@ -42,9 +42,19 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def linked(path, project):
+    """Indica um link simbólico no caminho, que poderia apontar para fora do projeto avaliado."""
+    return any(p.is_symlink() for p in (path, *path.parents) if p != project and project in p.parents)
+
+
 def snapshot(project):
     return {str(p.relative_to(project)).replace("\\", "/"): digest(p)
-            for p in project.rglob("*") if p.is_file()}
+            for p in project.rglob("*") if p.is_file() and not linked(p, project)}
+
+
+def links(project):
+    return sorted(str(p.relative_to(project)).replace("\\", "/")
+                  for p in project.rglob("*") if p.is_symlink())
 
 
 def montar(n):
@@ -112,6 +122,8 @@ def extrair(n, folder):
                 "arquivos_alterados": sorted(k for k in before if k in after
                                              and after[k] != before[k]),
                 "arquivos_removidos": sorted(k for k in before if k not in after),
+                # Links criados pelo agente ficam listados, sem copiar o destino.
+                "links_simbolicos": links(project),
             }
             transcripts = [t for t in find_transcript(folder, run_dir)
                            if "Avalie" not in t.read_text(encoding="utf-8")[:4000]]

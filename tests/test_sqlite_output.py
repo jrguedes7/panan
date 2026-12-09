@@ -1,4 +1,5 @@
 import json
+import os
 import sqlite3
 import subprocess
 import sys
@@ -40,6 +41,13 @@ class SqliteOutputTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(b"j\xc3\xa1 existe", result.stderr)
         self.assertEqual(output.read_bytes(), b"previous output")
+
+    @unittest.skipIf(os.name == "nt", "o Windows não usa os bits de permissão POSIX")
+    def test_output_is_readable_only_by_owner(self):
+        output = self.root / "privada.json"
+        result = self.run_collection(self.database, "--saida", output)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(output.stat().st_mode & 0o077, 0)
 
     def test_database_is_preserved_when_requested_as_output(self):
         original = self.database.read_bytes()

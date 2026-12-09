@@ -8,6 +8,7 @@ import copy
 import hashlib
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -87,13 +88,120 @@ class PublishTests(Temp):
         self.assertEqual(mapa.known_scopes(self.history)[0]["scope"], base_catalog()["scope"])
         self.assertEqual(warnings, [])
 
-    def test_identical_reading_reports_no_changes_with_baseline(self):
+    def test_identical_reading_keeps_revision_and_records_the_date(self):
+        first, _ = mapa.publish(base_catalog(), self.history)
+        destination, warnings = mapa.publish(base_catalog(), self.history)
+        self.assertEqual(destination, first)
+        self.assertEqual(self.revisions(), ["000000000001"])
+        self.assertIn("Nenhuma revisão nova", warnings[0])
+        reading = json.loads((first.parent / mapa.LAST_READING).read_text(encoding="utf-8"))
+        self.assertEqual(reading["revision"], "000000000001")
+        self.assertFalse(reading["changed"])
+        self.assertEqual(mapa.known_scopes(self.history)[0]["last_reading"], reading)
+
+    def test_changed_reading_reports_baseline_and_records_the_date(self):
         mapa.publish(base_catalog(), self.history)
-        destination, _ = mapa.publish(base_catalog(), self.history)
+        changed = base_catalog()
+        changed["tables"]["public.log"]["columns"]["y"] = column()
+        destination, _ = mapa.publish(changed, self.history)
         report = json.loads((destination / "changes.json").read_text(encoding="utf-8"))
         self.assertEqual(report["baseline"], "000000000001")
-        self.assertEqual(report["changes"], [])
-        self.assertEqual(report["summary"]["tables_no_longer_visible"], [])
+        self.assertEqual([c["path"] for c in report["changes"]],
+                         [["public.log", "columns", "y"]])
+        reading = json.loads((destination.parent / mapa.LAST_READING).read_text(encoding="utf-8"))
+        self.assertEqual(reading["revision"], "000000000002")
+        self.assertTrue(reading["changed"])
+
+    def test_definitions_are_stored_as_digests_that_still_reveal_changes(self):
+        catalog = base_catalog()
+        log = catalog["tables"]["public.log"]
+        log["columns"]["x"]["default"] = "'padrao_visivel'"
+        log["columns"]["x"]["generation"] = "upper('segredo-geracao')"
+        log["ddl"] = "CREATE TABLE log (x text DEFAULT 'segredo-ddl')"
+        log["checks"] = {"ck_texto": "x <> 'segredo-check'",
+                         "ck_objeto": {"definition": "x <> 'segredo-objeto'", "validated": True}}
+        log["triggers"] = {"tg": {"definition": "EXECUTE 'segredo-trigger'", "enabled": True}}
+        log["indexes"] = {"ix": {"columns": ["x"], "predicate": "x <> 'segredo-predicado'",
+                                 "sql": "CREATE INDEX ix ON log(x) WHERE x <> 'segredo-sql'"}}
+        destination, _ = mapa.publish(copy.deepcopy(catalog), self.history)
+        stored = (destination / "catalog.json").read_text(encoding="utf-8")
+        self.assertNotIn("segredo", stored)
+        self.assertIn("padrao_visivel", stored)
+        saved = json.loads(stored)["tables"]["public.log"]
+        self.assertTrue(saved["triggers"]["tg"]["definition"].startswith(mapa.DIGEST_PREFIX))
+        self.assertTrue(saved["triggers"]["tg"]["enabled"])
+        self.assertEqual(saved["indexes"]["ix"]["columns"], ["x"])
+
+        log["triggers"]["tg"]["definition"] = "EXECUTE 'segredo-novo'"
+        destination, _ = mapa.publish(catalog, self.history)
+        changes = json.loads((destination / "changes.json").read_text(encoding="utf-8"))["changes"]
+        self.assertEqual([c["path"] for c in changes],
+                         [["public.log", "triggers", "tg", "definition"]])
+        self.assertNotIn("segredo", json.dumps(changes))
+
+    def test_plain_baseline_is_compared_through_digests(self):
+        catalog = base_catalog()
+        catalog["tables"]["public.log"]["ddl"] = "CREATE TABLE log (x int)"
+        first, _ = mapa.publish(copy.deepcopy(catalog), self.history, keep_definitions=True)
+        stored = json.loads((first / "catalog.json").read_text(encoding="utf-8"))
+        self.assertEqual(stored["tables"]["public.log"]["ddl"], "CREATE TABLE log (x int)")
+        destination, _ = mapa.publish(catalog, self.history)
+        self.assertEqual(destination, first)
+
+    def test_functional_index_terms_are_protected_without_hiding_column_names(self):
+        catalog = base_catalog()
+        log = catalog["tables"]["public.log"]
+        log["columns"]["tenant Id"] = column()
+        terms = ["x", '"tenant Id" DESC NULLS LAST', "substr(x, 1, 2) || 'literal-fixture'"]
+        log["indexes"]["ix"] = {"columns": terms, "predicate": "x IS NOT NULL"}
+        old, _ = mapa.publish(copy.deepcopy(catalog), self.history, keep_definitions=True)
+        self.assertEqual(mapa.publish(copy.deepcopy(catalog), self.history)[0], old)
+
+        terms[2] += " || 'outro-literal-fixture'"
+        new, _ = mapa.publish(catalog, self.history)
+        snapshot = json.loads((new / "catalog.json").read_text(encoding="utf-8"))
+        index = snapshot["tables"]["public.log"]["indexes"]["ix"]
+        self.assertEqual(index["columns"][:2], terms[:2])
+        self.assertRegex(index["columns"][2], r"^sha256:[0-9a-f]{16}$")
+        self.assertRegex(index["predicate"], r"^sha256:[0-9a-f]{16}$")
+        report = (new / "changes.json").read_text(encoding="utf-8")
+        self.assertNotIn("literal-fixture", report)
+        self.assertEqual([c["path"] for c in json.loads(report)["changes"]],
+                         [["public.log", "indexes", "ix", "columns"]])
+
+    def test_plain_sql_with_digest_prefix_is_still_protected(self):
+        catalog = base_catalog()
+        catalog["tables"]["public.log"]["triggers"] = {
+            "tg": {"definition": "sha256: BEGIN exemplo; END", "enabled": True}}
+        destination, _ = mapa.publish(catalog, self.history)
+        snapshot = (destination / "catalog.json").read_text(encoding="utf-8")
+        self.assertNotIn("BEGIN exemplo", snapshot)
+
+    def test_late_reading_of_old_revision_is_not_reported_for_the_new_one(self):
+        catalog = base_catalog()
+        old, _ = mapa.publish(copy.deepcopy(catalog), self.history)
+        catalog["tables"]["public.log"]["columns"]["nova"] = column()
+        new, _ = mapa.publish(catalog, self.history)
+        mapa.record_reading(old.parent, old.name, "2026-01-01T00:00:00Z", False, [])
+        scope = mapa.known_scopes(self.history)[0]
+        self.assertEqual(scope["latest"], str(new))
+        self.assertIsNone(scope["last_reading"])
+
+    def test_keep_definitions_does_not_rewrite_an_identical_revision(self):
+        catalog = base_catalog()
+        catalog["tables"]["public.log"]["ddl"] = "CREATE TABLE log (x int)"
+        first, _ = mapa.publish(copy.deepcopy(catalog), self.history)
+        same, warnings = mapa.publish(catalog, self.history, keep_definitions=True)
+        self.assertEqual(same, first)
+        self.assertTrue(any("--manter-definicoes só afeta novas revisões" in line for line in warnings))
+        self.assertNotIn("CREATE TABLE", (same / "catalog.json").read_text(encoding="utf-8"))
+
+    @unittest.skipIf(os.name == "nt", "o Windows não usa os bits de permissão POSIX")
+    def test_new_history_directories_are_private(self):
+        destination, _ = mapa.publish(base_catalog(), self.history)
+        for folder in (self.history, destination.parent, destination):
+            with self.subTest(folder=folder):
+                self.assertEqual(folder.stat().st_mode & 0o077, 0)
 
     def test_empty_reading_is_refused_and_keeps_baseline(self):
         mapa.publish(base_catalog(), self.history)
@@ -198,9 +306,11 @@ class PublishTests(Temp):
             (Path(dst) / "catalog.json").write_text("rival", encoding="utf-8")
             return real_rename(src, dst)
 
+        changed = base_catalog()
+        changed["tables"]["public.log"]["columns"]["y"] = column()
         with mock.patch.object(mapa.os, "rename", side_effect=rival_first):
             with self.assertRaises(mapa.Refused):
-                mapa.publish(base_catalog(), self.history)
+                mapa.publish(changed, self.history)
         rival = next(self.history.iterdir()) / "000000000002" / "catalog.json"
         self.assertEqual(rival.read_text(encoding="utf-8"), "rival")
         leftovers = [p for p in next(self.history.iterdir()).iterdir() if p.name.startswith(".")]
@@ -214,7 +324,9 @@ class PublishTests(Temp):
         os.utime(stale, (old, old))
         fresh = destination.parent / ".stage-recente"
         fresh.mkdir()
-        mapa.publish(base_catalog(), self.history)
+        changed = base_catalog()
+        changed["tables"]["public.log"]["columns"]["y"] = column()
+        self.assertEqual(mapa.publish(changed, self.history)[0].name, "000000000002")
         self.assertEqual(sorted(p.name for p in destination.parent.glob(".stage-*")),
                          [stale.name, fresh.name])
 
@@ -407,6 +519,26 @@ class CliTests(Temp):
         self.assertTrue(cut.stdout.decode("utf-8").startswith("flowchart LR"))
         scopes = json.loads(self.run_cli("escopos", self.history).stdout.decode("utf-8"))
         self.assertEqual(scopes[0]["revisions"], 1)
+
+    @unittest.skipUnless(shutil.which("git"), "requer git")
+    def test_warns_when_output_can_enter_git(self):
+        repository = self.tmp / "projeto"
+        repository.mkdir()
+        subprocess.run(["git", "init", "-q", str(repository)], check=True)
+        source = self.tmp / "leitura.json"
+        source.write_text(json.dumps(base_catalog()), encoding="utf-8")
+
+        exposed = self.run_cli("html", source, "--saida", repository / "grafo.html")
+        self.assertEqual(exposed.returncode, 0, exposed.stderr)
+        self.assertIn("sem regra de exclusão", exposed.stderr.decode("utf-8"))
+
+        (repository / ".gitignore").write_text("/.panan/\n", encoding="utf-8")
+        (repository / ".panan").mkdir()
+        ignored = self.run_cli("html", source, "--saida", repository / ".panan" / "grafo.html")
+        self.assertEqual(ignored.returncode, 0, ignored.stderr)
+        self.assertNotIn("Aviso", ignored.stderr.decode("utf-8"))
+        outside = self.run_cli("html", source, "--saida", self.tmp / "grafo.html")
+        self.assertNotIn("Aviso", outside.stderr.decode("utf-8"))
 
 
 SQLITE_DDL = """

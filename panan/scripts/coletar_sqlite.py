@@ -154,6 +154,9 @@ def collect(path, scope):
     notes = [FK_NOTE]
     complete = True
     try:
+        # Arquivos de terceiros não devem disparar funções declaradas no próprio esquema.
+        # Versões do SQLite anteriores à 3.31 ignoram esse PRAGMA.
+        conn.execute("PRAGMA trusted_schema = OFF")
         conn.execute("BEGIN")  # uma leitura consistente para todo o catálogo
         rows = conn.execute(
             "SELECT name, sql FROM sqlite_master WHERE type = 'table' "
@@ -323,7 +326,9 @@ def main(argv=None):
     text = json.dumps(catalog, ensure_ascii=False, sort_keys=True, indent=2) + "\n"
     if args.saida:
         try:
-            with args.saida.open("x", encoding="utf-8") as output:
+            # Arquivo novo, legível só pelo dono. O Windows ignora esse modo.
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+            with os.fdopen(os.open(args.saida, flags, 0o600), "w", encoding="utf-8") as output:
                 output.write(text)
         except FileExistsError:
             sys.exit("A saída já existe. Escolha um caminho novo para o JSON.")

@@ -5,6 +5,8 @@
 -- MariaDB: troque MAX_EXECUTION_TIME por max_statement_time e confira CHECK_CONSTRAINTS.
 -- O MySQL impõe FKs conforme a variável de sessão foreign_key_checks de quem escreve; o
 -- catálogo registra a FK declarada, não essa configuração.
+-- O information_schema mostra só objetos com algum privilégio da conta. Aqui, complete: true
+-- indica que a consulta terminou; confira a cobertura antes da primeira publicação.
 SET SESSION group_concat_max_len = 16777216;  -- evita truncar listas longas de colunas
 SET SESSION MAX_EXECUTION_TIME = 60000;
 START TRANSACTION READ ONLY;

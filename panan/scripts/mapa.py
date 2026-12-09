@@ -3,17 +3,23 @@
 Uso:
   python mapa.py <catalogo.json> <historico>          publica uma revisão (padrão)
   python mapa.py publicar <catalogo.json> <historico> [--permitir-vazio] [--permitir-reducao]
+                                                      [--manter-definicoes]
   python mapa.py recorte <revisao|catalogo.json> --tabela T [--tabela U] [--profundidade 1]
   python mapa.py html <revisao|catalogo.json> --saida <novo-arquivo.html>
+  python mapa.py principais <revisao|catalogo.json> [--limite 8]
   python mapa.py escopos <historico>
 """
 
 import argparse
+import base64
+import copy
 import difflib
 import hashlib
 import json
 import os
+import re
 import shutil
+import subprocess
 import sys
 import tempfile
 from datetime import datetime, timezone
@@ -23,6 +29,18 @@ SCOPE_KEYS = ("project", "environment", "engine", "instance", "database", "visib
 TABLE_DICTS = ("columns", "unique_keys", "foreign_keys", "indexes", "checks")
 STAGE_PREFIX = ".stage-"
 CATALOG_COLLECTIONS = (*TABLE_DICTS, "triggers", "invalid_foreign_keys")
+HIGHLIGHT_LIMIT = 8
+# Definições SQL podem trazer literais sensíveis. O histórico guarda um resumo que revela mudanças.
+DIGEST_PREFIX = "sha256:"
+DIGEST_PATTERN = re.compile(DIGEST_PREFIX + r"[0-9a-f]{16}")
+INDEX_DEFINITIONS = ("sql", "definition", "predicate")
+INDEX_ORDER = re.compile(r"\s+(?:(?:ASC|DESC)(?:\s+NULLS\s+(?:FIRST|LAST))?|NULLS\s+(?:FIRST|LAST))\Z",
+                         re.IGNORECASE)
+DEFINITION_MAPS = ("checks", "triggers")
+LAST_READING = "last_reading.json"
+PRIVATE_DIR = 0o700
+PRIVATE_FILE = 0o600
+SCRIPT_HASH = "__PANAN_SCRIPT_HASH__"
 
 
 class Refused(ValueError):
@@ -158,7 +176,8 @@ def cardinalities(tables, table, fk):
     elif any(key <= set(fk["target_columns"]) for key in unique_sets(target)):
         top = "1"
     else:
-        # O MySQL/InnoDB aceita FK para colunas indexadas sem unicidade.
+        # O InnoDB do MySQL 8.0 aceita FK para colunas indexadas sem unicidade. A partir do 8.4,
+        # restrict_fk_on_non_standard_key recusa novas FKs assim, mas esquemas antigos as mantêm.
         top = "N"
         notes.append("alvo sem chave única declarada")
 
@@ -249,6 +268,53 @@ def summarize(old_tables, new_tables, changes):
             "tables_changed": changed, "possible_renames": renames}
 
 
+def digest(value):
+    if isinstance(value, str) and DIGEST_PATTERN.fullmatch(value):
+        return value
+    return DIGEST_PREFIX + hashlib.sha256(encode(value).encode()).hexdigest()[:16]
+
+
+def protect(tables):
+    """Troca as definições SQL por resumos estáveis. Nomes, tipos e defaults ficam legíveis."""
+    tables = copy.deepcopy(tables)
+    for table in tables.values():
+        if not isinstance(table, dict):
+            continue
+        if table.get("ddl") is not None:
+            table["ddl"] = digest(table["ddl"])
+        columns = table.get("columns") or {}
+        for column in columns.values():
+            if isinstance(column, dict) and column.get("generation") is not None:
+                column["generation"] = digest(column["generation"])
+        plain_columns = set(columns)
+        plain_columns.update('"' + column.replace('"', '""') + '"' for column in columns)
+        for index in (table.get("indexes") or {}).values():
+            if not isinstance(index, dict):
+                continue
+            for key in INDEX_DEFINITIONS:
+                if index.get(key) is not None:
+                    index[key] = digest(index[key])
+            # Os coletores podem registrar expressões SQL na mesma lista usada para nomes.
+            if isinstance(index.get("columns"), list):
+                index["columns"] = [
+                    part if isinstance(part, str) and
+                    (part in plain_columns or INDEX_ORDER.sub("", part) in plain_columns)
+                    else digest(part)
+                    for part in index["columns"]
+                ]
+        for kind in DEFINITION_MAPS:
+            items = table.get(kind)
+            if not isinstance(items, dict):
+                continue
+            for name, item in items.items():
+                if isinstance(item, dict):
+                    if item.get("definition") is not None:
+                        item["definition"] = digest(item["definition"])
+                elif item is not None:
+                    items[name] = digest(item)
+    return tables
+
+
 def scope_id(scope):
     return hashlib.sha256(encode(scope).encode()).hexdigest()[:24]
 
@@ -283,9 +349,41 @@ def known_scopes(root):
         if scope is None:
             continue
         versions = revisions(history)
+        latest = versions[-1] if versions else None
         found.append({"id": history.name, "scope": scope, "revisions": len(versions),
-                      "latest": str(versions[-1]) if versions else None})
+                      "latest": str(latest) if latest else None,
+                      "last_reading": last_reading(history, latest.name) if latest else None})
     return found
+
+
+def last_reading(history, revision):
+    try:
+        reading = json.loads((history / LAST_READING).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if isinstance(reading, dict) and reading.get("revision") == revision:
+        return reading
+    # Uma leitura concorrente pode ter registrado a data de uma revisão já substituída.
+    return None
+
+
+def record_reading(history, revision, when, changed, warnings):
+    """Registra a data da última leitura completa, mesmo quando ela não gera revisão."""
+    temp = None
+    try:
+        fd, temp = tempfile.mkstemp(prefix=".leitura-", dir=history)
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(encode({"revision": revision, "observed_at": when,
+                                 "changed": changed}) + "\n")
+        os.replace(temp, history / LAST_READING)
+    except OSError as error:
+        # A revisão já está publicada; a falha só deixa de atualizar a data.
+        warnings.append(f"A data da leitura não foi registrada em {LAST_READING}: {error}")
+        if temp:
+            try:
+                Path(temp).unlink(missing_ok=True)
+            except OSError as cleanup_error:
+                warnings.append(f"O arquivo temporário da leitura não foi removido: {cleanup_error}")
 
 
 def similar_scopes(root, scope, own_id):
@@ -336,7 +434,7 @@ def guard_baseline(old_tables, new_tables, allow_empty, allow_shrink):
             "--permitir-reducao. A linha de base foi preservada.")
 
 
-def publish(catalog, root, allow_empty=False, allow_shrink=False):
+def publish(catalog, root, allow_empty=False, allow_shrink=False, keep_definitions=False):
     validate(catalog)
     own_id = scope_id(catalog["scope"])
     history = root / own_id
@@ -355,18 +453,34 @@ def publish(catalog, root, allow_empty=False, allow_shrink=False):
                 f"projeto e banco com outra identidade: {encode(other['differs'])}. Se for o "
                 "mesmo alvo, repita a leitura com o escopo idêntico para comparar com ele.")
     guard_baseline(old_tables, catalog["tables"], allow_empty, allow_shrink)
-    changes = list(diff(old_tables, catalog["tables"])) if last else []
+    # A comparação usa sempre os resumos, inclusive diante de uma base antiga em texto.
+    old_view = protect(old_tables)
+    new_view = protect(catalog["tables"])
+    changes = list(diff(old_view, new_view)) if last else []
+    now = datetime.now(timezone.utc).isoformat()
+    if last and not changes:
+        record_reading(history, last.name, now, False, warnings)
+        warnings.append(
+            f"A leitura não trouxe diferenças em relação à revisão {last.name}. Nenhuma revisão "
+            "nova foi criada.")
+        if keep_definitions:
+            warnings.append("A opção --manter-definicoes só afeta novas revisões. "
+                            "A revisão existente foi preservada.")
+        return last, warnings
     report = {"baseline": last.name if last else None, "changes": changes,
-              "summary": summarize(old_tables, catalog["tables"], changes) if last else None,
-              "published_at": datetime.now(timezone.utc).isoformat()}
+              "summary": summarize(old_view, new_view, changes) if last else None,
+              "published_at": now}
+    stored = catalog if keep_definitions else dict(catalog, tables=new_view)
     destination = history / f"{int(last.name) + 1 if last else 1:012d}"
     # Publicar os três arquivos de uma vez. Uma corrida nunca sobrescreve a outra leitura.
-    history.mkdir(parents=True, exist_ok=True)
+    # Diretórios novos ficam restritos ao dono; o Windows ignora esse modo.
+    root.mkdir(mode=PRIVATE_DIR, parents=True, exist_ok=True)
+    history.mkdir(mode=PRIVATE_DIR, exist_ok=True)
     stage = Path(tempfile.mkdtemp(prefix=STAGE_PREFIX, dir=history))
     try:
         bundle = stage / "bundle"
-        bundle.mkdir()
-        for filename, value in (("catalog.json", catalog), ("changes.json", report)):
+        bundle.mkdir(mode=PRIVATE_DIR)
+        for filename, value in (("catalog.json", stored), ("changes.json", report)):
             (bundle / filename).write_text(encode(value) + "\n", encoding="utf-8")
         (bundle / "graph.mmd").write_text(graph(catalog["tables"]), encoding="utf-8")
         try:
@@ -378,15 +492,46 @@ def publish(catalog, root, allow_empty=False, allow_shrink=False):
             raise
     finally:
         shutil.rmtree(stage, ignore_errors=True)
+    record_reading(history, destination.name, now, True, warnings)
     return destination, warnings
 
 
+def catalog_path(source):
+    return source / "catalog.json" if source.is_dir() else source
+
+
 def load_tables(source):
-    path = source / "catalog.json" if source.is_dir() else source
-    catalog = json.loads(path.read_text(encoding="utf-8-sig"))
+    catalog = json.loads(catalog_path(source).read_text(encoding="utf-8-sig"))
     tables = field(catalog, "tables", "catálogo")
     require(isinstance(tables, dict), "tables deve ser um objeto")
     return tables
+
+
+def rank_tables(tables, limit=HIGHLIGHT_LIMIT):
+    """Ordena tabelas por relações declaradas com vizinhas distintas do catálogo."""
+    require(limit >= 0, "O limite deve ser zero ou positivo")
+    incoming = {name: set() for name in tables}
+    outgoing = {}
+    for name, table in tables.items():
+        targets = {fk["target"] for fk in table["foreign_keys"].values()}
+        neighbors = {target for target in targets if target in tables and target != name}
+        outgoing[name] = neighbors
+        for target in neighbors:
+            incoming[target].add(name)
+
+    ranking = []
+    for name in tables:
+        sources, targets = incoming[name], outgoing[name]
+        degree = len(sources | targets)
+        if degree:
+            ranking.append({
+                "name": name,
+                "degree": degree,
+                "incoming": len(sources),
+                "outgoing": len(targets),
+            })
+    ranking.sort(key=lambda entry: (-entry["degree"], -entry["incoming"], entry["name"]))
+    return ranking[:limit]
 
 
 def cut(tables, focus, depth):
@@ -409,7 +554,7 @@ def structural_value(value, fields, name=None):
     return None
 
 
-def html_changes(path):
+def html_changes(path, engine):
     if path.name != "catalog.json" or not path.with_name("changes.json").is_file():
         return None
     report = json.loads(path.with_name("changes.json").read_text(encoding="utf-8-sig"))
@@ -424,6 +569,10 @@ def html_changes(path):
         require(isinstance(parts, list) and parts and all(is_name(p) for p in parts),
                 "Caminho da alteração inválido")
         require(kind in ("added", "no_longer_visible", "changed"), "Tipo de alteração inválido")
+        if (engine.casefold() == "sqlite" and len(parts) >= 3 and parts[1] == "checks"
+                and re.fullmatch(r"check\(.*\)'*", parts[2], flags=re.DOTALL)):
+            # O coletor usa a própria expressão como nome de um CHECK anônimo.
+            parts = [*parts[:2], f"CHECK sem nome ({digest(parts[2])})", *parts[3:]]
         entry = {"path": parts, "kind": kind}
         if len(parts) in (3, 4):
             fields = {
@@ -450,7 +599,8 @@ def html_data(path):
     data = {
         "scope": [scope[key] for key in ("project", "environment", "database", "engine")],
         "complete": catalog["complete"],
-        "comparison": html_changes(path) if catalog["complete"] else None,
+        "comparison": html_changes(path, scope["engine"]) if catalog["complete"] else None,
+        "highlights": rank_tables(tables),
         "tables": [],
         "relations": [],
     }
@@ -474,17 +624,63 @@ def html_data(path):
 
 
 def export_html(source, output):
-    catalog = source / "catalog.json" if source.is_dir() else source
+    catalog = catalog_path(source)
     data = json.dumps(html_data(catalog), ensure_ascii=False, separators=(",", ":"))
     # O parser de HTML reconhece a tag de fechamento mesmo em scripts de dados.
     data = data.replace("<", r"\u003c").replace(">", r"\u003e").replace("&", r"\u0026")
     template = Path(__file__).resolve().parents[1] / "assets" / "grafo.html"
-    page = template.read_text(encoding="utf-8").replace("__PANAN_CATALOG__", data, 1)
+    page = template.read_text(encoding="utf-8")
+    # A política de conteúdo só executa o programa do modelo, identificado pelo hash.
+    program = re.search(r"<script>(.*?)</script>", page, re.DOTALL)
+    require(program is not None, "O modelo HTML não contém o programa de navegação")
+    script_hash = base64.b64encode(hashlib.sha256(program.group(1).encode("utf-8")).digest())
+    page = page.replace(SCRIPT_HASH, script_hash.decode("ascii"), 1)
+    page = page.replace("__PANAN_CATALOG__", data, 1)
     try:
-        with output.open("x", encoding="utf-8") as stream:
+        with create_private(output) as stream:
             stream.write(page)
     except FileExistsError as error:
         raise ValueError(f"A saída já existe. Escolha um novo arquivo: {output}") from error
+
+
+def create_private(path):
+    """Cria um arquivo novo, legível só pelo dono, sem sobrescrever outro."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    return os.fdopen(os.open(path, flags, PRIVATE_FILE), "w", encoding="utf-8")
+
+
+def versioned_by_git(path):
+    """Raiz do repositório quando o caminho cai numa pasta do Git sem regra de exclusão."""
+    # O caminho real evita nomes curtos do Windows, que o Git trataria como outro diretório.
+    target = os.path.realpath(path)
+    folder = target
+    while not os.path.isdir(folder):
+        parent = os.path.dirname(folder)
+        if parent == folder:
+            return None
+        folder = parent
+    # Leitura de configuração apenas; core.fsmonitor desligado evita executar hooks do projeto.
+    git = ["git", "-c", "core.fsmonitor=false", "-C", folder]
+    try:
+        top = subprocess.run([*git, "rev-parse", "--show-toplevel"], capture_output=True,
+                             encoding="utf-8", errors="replace", timeout=5)
+        if top.returncode != 0:
+            return None
+        ignored = subprocess.run([*git, "check-ignore", "-q", "--", target],
+                                 capture_output=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if ignored.returncode != 1:
+        return None
+    return top.stdout.strip() or None
+
+
+def warn_if_versioned(path):
+    repository = versioned_by_git(path)
+    if repository:
+        print(f"Aviso: {path} fica no repositório Git {repository} sem regra de exclusão. "
+              "Acrescente o caminho ao .gitignore ou use um diretório privado fora do "
+              "repositório.", file=sys.stderr)
 
 
 def utf8_output():
@@ -497,7 +693,7 @@ def utf8_output():
 
 
 def parse(argv):
-    commands = ("publicar", "recorte", "html", "escopos")
+    commands = ("publicar", "recorte", "html", "principais", "escopos")
     if argv and argv[0] not in commands and argv[0] not in ("-h", "--help"):
         argv = ["publicar", *argv]
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -509,6 +705,8 @@ def parse(argv):
                      help="aceita um escopo sem tabelas")
     pub.add_argument("--permitir-reducao", action="store_true",
                      help="aceita a ausência de objetos da base após confirmar a mudança")
+    pub.add_argument("--manter-definicoes", action="store_true",
+                     help="grava definições SQL em texto somente ao criar uma nova revisão")
     rec = sub.add_parser("recorte", help="imprime o subgrafo Mermaid em torno de tabelas")
     rec.add_argument("source", type=Path, help="pasta da revisão ou catalog.json")
     rec.add_argument("--tabela", action="append", required=True, dest="focus")
@@ -516,6 +714,10 @@ def parse(argv):
     web = sub.add_parser("html", help="exporta um grafo navegável em HTML offline")
     web.add_argument("source", type=Path, help="pasta da revisão ou catálogo JSON")
     web.add_argument("--saida", type=Path, required=True, help="novo arquivo HTML")
+    central = sub.add_parser("principais", help="lista as tabelas com mais vizinhas por FK")
+    central.add_argument("source", type=Path, help="pasta da revisão ou catálogo JSON")
+    central.add_argument("--limite", type=int, default=HIGHLIGHT_LIMIT,
+                         help="número máximo de tabelas listadas")
     esc = sub.add_parser("escopos", help="lista os escopos já registrados no histórico")
     esc.add_argument("history", type=Path)
     return parser.parse_args(argv)
@@ -527,16 +729,25 @@ def main(argv=None):
     try:
         if args.command == "publicar":
             catalog = json.loads(args.catalog.read_text(encoding="utf-8-sig"))
-            destination, warnings = publish(catalog, args.history,
-                                            args.permitir_vazio, args.permitir_reducao)
+            destination, warnings = publish(catalog, args.history, args.permitir_vazio,
+                                            args.permitir_reducao, args.manter_definicoes)
             for warning in warnings:
                 print(f"Aviso: {warning}", file=sys.stderr)
+            warn_if_versioned(args.history)
             print(destination)
         elif args.command == "recorte":
             print(cut(load_tables(args.source), args.focus, args.profundidade), end="")
         elif args.command == "html":
             export_html(args.source, args.saida)
+            warn_if_versioned(args.saida)
             print(args.saida)
+        elif args.command == "principais":
+            catalog = json.loads(catalog_path(args.source).read_text(encoding="utf-8-sig"))
+            validate(catalog, require_complete=False)
+            print(encode({
+                "complete": catalog["complete"],
+                "tables": rank_tables(catalog["tables"], args.limite),
+            }))
         else:
             print(encode(known_scopes(args.history)))
     except Refused as error:
