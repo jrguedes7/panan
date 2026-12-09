@@ -1,6 +1,6 @@
 ---
 name: panan
-description: Investiga falhas de desempenho, escala e consistência entre aplicação, ORM e banco relacional, como N+1, totais divergentes, deadlocks e regressões após migrations. Use também para mapear chaves e cardinalidades e comparar mudanças de esquema.
+description: Investiga falhas de desempenho, escala e consistência entre aplicação, ORM e banco relacional, como N+1, totais divergentes, deadlocks e regressões após migrations. Mapeia chaves e cardinalidades, compara mudanças de esquema e confronta achados com decisões do projeto.
 ---
 
 # Panan
@@ -12,6 +12,10 @@ description: Investiga falhas de desempenho, escala e consistência entre aplica
 - Reserve planos com execução para ambiente isolado de teste, com limite de tempo e `SELECT` revisado quanto a locks, funções com efeitos colaterais e tarefas disparadas pela aplicação. `EXPLAIN ANALYZE` e `SET STATISTICS PROFILE` executam a instrução. `ROLLBACK` pode desfazer alterações transacionais, enquanto bloqueios, carga e efeitos externos já podem ter ocorrido.
 - Quando o pedido incluir uma correção, entregue a alteração de código ou uma migration versionada. Trate a execução de DDL ou DML em banco compartilhado como uma operação separada da investigação. Apresente o alvo, a instrução, o impacto esperado e a reversão para confirmação explícita antes de aplicar.
 - Prefira contagens, exemplos sintéticos e consultas normalizadas. Oculte credenciais, chaves pessoais e literais sensíveis ao apresentar evidências. Use o procedimento de catálogo para preparar metadados antes de gravar o histórico.
+
+## Consultar as decisões do projeto
+
+Em cada investigação, inclusive quando o acesso se limita ao código, localize os ADRs, RFCs e registros privados anteriores do projeto investigado. Releia as fontes relevantes da revisão em análise e confira o escopo, o status e as substituições. Confronte a decisão vigente com a evidência atual e indique se a implementação está alinhada, diverge, se uma premissa mudou ou se faltam evidências. Cite os documentos consultados ou informe onde buscou quando não encontrar uma decisão aplicável. Siga [o fluxo de investigação e decisões](references/decisoes.md).
 
 ## Atualizar o mapa em cada chamada
 
@@ -33,7 +37,9 @@ Consulte [os diagnósticos por sintoma](references/diagnosticos.md) para escolhe
 
 ## Entregar o resultado
 
-Mostre o sintoma, o caminho afetado no grafo e a evidência que sustenta a causa. Teste a hipótese do pedido contra as alternativas plausíveis. Quando a evidência ficar abaixo do necessário para recomendar uma alteração, indique a menor verificação que resolveria a dúvida. Para uma correção sustentada pelos dados, descreva como conferir o resultado funcional e o efeito esperado. Aplique alterações no código quando fizerem parte do pedido, seguindo a seção sobre proteger o ambiente.
+Mostre o sintoma, o caminho afetado no grafo, a evidência e sua relação com as decisões aplicáveis. Teste a hipótese do pedido contra alternativas plausíveis. Quando faltarem evidências, indique a menor verificação que resolveria a dúvida. Para uma correção sustentada pelos dados, descreva como conferir o resultado funcional e o efeito esperado. Aplique alterações no código quando fizerem parte do pedido, seguindo a seção sobre proteger o ambiente.
+
+Registre automaticamente achados reutilizáveis no catálogo privado quando houver autorização explícita para esse projeto e destino. Cite o arquivo ou o achado anterior reaproveitado. Quando a persistência ficar fora do escopo autorizado, entregue o achado na resposta. Registre decisões aprovadas como ADRs segundo a convenção do projeto. A aprovação da decisão e a autorização para gravar achados são independentes.
 
 Uma estrutura que costuma funcionar:
 
@@ -43,6 +49,9 @@ Operação, entrada e comportamento observado vs. esperado.
 
 ## Mapa
 Leitura usada (revisão, escopo, data), diferenças desde a base e o recorte Mermaid do caso.
+
+## Decisões consultadas
+Decisão vigente, comparação com o observado e questões que precisam de revisão.
 
 ## Causa
 Mecanismo, com a evidência de cada elo (arquivo:linha, plano, contagem) e sua origem

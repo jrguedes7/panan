@@ -42,6 +42,7 @@ $arquivos = @(
     'SKILL.md'
     'agents/openai.yaml'
     'references/catalogo.md'
+    'references/decisoes.md'
     'references/diagnosticos.md'
     'scripts/mapa.py'
     'scripts/coletar_sqlite.py'
@@ -61,7 +62,7 @@ foreach ($arquivo in $arquivos) {
 Get-Item -LiteralPath (Join-Path $destino 'SKILL.md')
 ```
 
-No macOS ou Linux, crie a pasta no destino da tabela e copie os mesmos oito arquivos, mantendo os caminhos relativos. Ao final, `SKILL.md` deve estar diretamente dentro de `panan`. A lista acima limita a instalação aos arquivos de uso da skill. Testes, bancos sintéticos e configurações locais de permissões ficam na pasta de desenvolvimento.
+No macOS ou Linux, crie a pasta no destino da tabela e copie os mesmos arquivos da lista, mantendo os caminhos relativos. Ao final, `SKILL.md` deve estar diretamente dentro de `panan`. Testes, bancos sintéticos e configurações locais de permissões ficam na pasta de desenvolvimento.
 
 ## Atualizar ou voltar à versão anterior
 
@@ -69,7 +70,7 @@ No macOS ou Linux, crie a pasta no destino da tabela e copie os mesmos oito arqu
 2. Mova a pasta da versão anterior para um local de backup **fora das pastas de descoberta**. Assim o cliente encontra uma única cópia da skill. Se a instalação nova falhar, guarde a cópia parcial fora dessas pastas também.
 3. Instale a fonte atual em um dos destinos documentados e confirme qual versão o cliente carregou. Para instalações feitas via `npx skills add`, use `npx skills update panan` para buscar revisões da fonte registrada. Para voltar a uma revisão específica, instale a partir da tag correspondente ou restaure o backup ao destino original após retirar a instalação atual das pastas de descoberta. [Comando de atualização](https://github.com/vercel-labs/skills/blob/main/docs/commands.md#skills-update)
 
-O histórico de catálogo fica no diretório privado escolhido para cada projeto. Mantenha esse histórico junto ao projeto ou no caminho persistente já utilizado nas investigações.
+O histórico de catálogo e os achados privados ficam no diretório autorizado para cada projeto. Mantenha esses arquivos nos caminhos persistentes já usados pela Panan.
 
 ## Verificar a instalação
 
@@ -88,5 +89,9 @@ Os scripts de coleta SQLite e publicação do grafo usam Python 3.8 ou superior 
 Para uma primeira verificação, abra um projeto de teste que tenha migrations SQL e use este pedido no Codex. No Claude Code, inicie com `/panan`.
 
 > Use $panan para montar um mapa provisório das tabelas a partir das migrations deste projeto. Limite a investigação aos arquivos locais. Mostre as chaves, as FKs compostas na ordem declarada e as cardinalidades que o DDL permite afirmar.
+
+Para autorizar o registro automático, especifique o escopo e o destino no pedido, como neste exemplo.
+
+> Neste projeto, autorizo a Panan a salvar achados reutilizáveis e sanitizados em .panan/investigacoes/, em chamadas futuras também. Mantenha as decisões arquiteturais sujeitas à minha aprovação antes de registrá-las como aceitas.
 
 Para testar a coleta real pela primeira vez, use uma cópia local descartável e uma saída nova dentro de um diretório privado. O coletor SQLite recusa arquivos de saída existentes. Revise o catálogo antes de guardar ou compartilhar arquivos, pois DDL, defaults e triggers podem conter valores sensíveis.
