@@ -1,0 +1,548 @@
+"""Testes dos utilitários da skill panan.
+
+Rode da raiz do projeto:  python -m pytest tests -q   (ou python -m unittest discover tests)
+O teste da consulta PostgreSQL só roda com INVESTIGAR_PSQL e INVESTIGAR_PG_URL definidos.
+"""
+
+import copy
+import hashlib
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = ROOT / "panan" / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+sys.dont_write_bytecode = True  # não deixar __pycache__ dentro da pasta da skill
+
+import coletar_sqlite  # noqa: E402
+import mapa  # noqa: E402
+
+
+def column(type_="integer", nullable=False, default=None):
+    return {"type": type_, "nullable": nullable, "default": default}
+
+
+def table(columns, pk=(), uniques=None, fks=None, indexes=None):
+    return {"columns": columns, "primary_key": list(pk), "unique_keys": uniques or {},
+            "foreign_keys": fks or {}, "indexes": indexes or {}, "checks": {}}
+
+
+def fk(cols, target, refs, **extra):
+    return {"columns": cols, "target": target, "target_columns": refs, **extra}
+
+
+def base_catalog():
+    return {
+        "format": 1, "complete": True,
+        "scope": {"project": "p", "environment": "teste", "engine": "postgresql",
+                  "instance": "local", "database": "db", "schemas": ["public"],
+                  "visibility": "leitor"},
+        "tables": {
+            "public.cliente": table({"id": column()}, pk=["id"]),
+            "public.pedido": table(
+                {"id": column(), "cliente_id": column(), "vendedor_id": column(nullable=True)},
+                pk=["id"],
+                fks={"pedido_cliente_fk": fk(["cliente_id"], "public.cliente", ["id"]),
+                     "pedido_vendedor_fk": fk(["vendedor_id"], "public.cliente", ["id"])}),
+            "public.item": table({"pedido_id": column(), "seq": column()}, pk=["pedido_id", "seq"],
+                                 fks={"item_pedido_fk": fk(["pedido_id"], "public.pedido", ["id"])}),
+            "public.perfil": table({"cliente_id": column()}, pk=["cliente_id"],
+                                   fks={"perfil_fk": fk(["cliente_id"], "public.cliente", ["id"])}),
+            "public.log": table({"x": column()}),
+        },
+    }
+
+
+class Temp(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory(prefix="investigar-ç-")
+        self.tmp = Path(self._tmp.name)
+        self.history = self.tmp / "historico"
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def revisions(self):
+        dirs = [p for p in self.history.iterdir() if p.is_dir() and not p.name.startswith(".")]
+        return sorted(r.name for d in dirs for r in mapa.revisions(d))
+
+
+class PublishTests(Temp):
+    def test_first_publication_has_null_baseline_and_scope_in_revision(self):
+        destination, warnings = mapa.publish(base_catalog(), self.history)
+        self.assertEqual(destination.name, "000000000001")
+        report = json.loads((destination / "changes.json").read_text(encoding="utf-8"))
+        self.assertIsNone(report["baseline"])
+        self.assertEqual(report["changes"], [])
+        self.assertTrue((destination / "graph.mmd").is_file())
+        self.assertFalse((destination.parent / "scope.json").exists())
+        self.assertEqual(mapa.known_scopes(self.history)[0]["scope"], base_catalog()["scope"])
+        self.assertEqual(warnings, [])
+
+    def test_identical_reading_reports_no_changes_with_baseline(self):
+        mapa.publish(base_catalog(), self.history)
+        destination, _ = mapa.publish(base_catalog(), self.history)
+        report = json.loads((destination / "changes.json").read_text(encoding="utf-8"))
+        self.assertEqual(report["baseline"], "000000000001")
+        self.assertEqual(report["changes"], [])
+        self.assertEqual(report["summary"]["tables_no_longer_visible"], [])
+
+    def test_empty_reading_is_refused_and_keeps_baseline(self):
+        mapa.publish(base_catalog(), self.history)
+        empty = base_catalog()
+        empty["tables"] = {}
+        with self.assertRaises(mapa.Refused):
+            mapa.publish(empty, self.history)
+        self.assertEqual(self.revisions(), ["000000000001"])
+
+    def test_empty_first_reading_is_refused_unless_allowed(self):
+        empty = base_catalog()
+        empty["tables"] = {}
+        with self.assertRaises(mapa.Refused):
+            mapa.publish(copy.deepcopy(empty), self.history)
+        destination, _ = mapa.publish(empty, self.history, allow_empty=True)
+        self.assertEqual(destination.name, "000000000001")
+
+    def test_large_disappearance_is_refused_until_confirmed(self):
+        mapa.publish(base_catalog(), self.history)
+        shrunk = base_catalog()
+        for name in ("public.item", "public.perfil"):
+            del shrunk["tables"][name]
+        with self.assertRaises(mapa.Refused) as ctx:
+            mapa.publish(copy.deepcopy(shrunk), self.history)
+        self.assertIn("2 de 5", str(ctx.exception))
+        self.assertEqual(self.revisions(), ["000000000001"])
+        destination, _ = mapa.publish(shrunk, self.history, allow_shrink=True)
+        report = json.loads((destination / "changes.json").read_text(encoding="utf-8"))
+        self.assertEqual(report["summary"]["tables_no_longer_visible"],
+                         ["public.item", "public.perfil"])
+
+    def test_even_one_missing_table_is_refused_until_confirmed(self):
+        mapa.publish(base_catalog(), self.history)
+        smaller = base_catalog()
+        del smaller["tables"]["public.log"]
+        with self.assertRaises(mapa.Refused):
+            mapa.publish(copy.deepcopy(smaller), self.history)
+        self.assertEqual(self.revisions(), ["000000000001"])
+        destination, _ = mapa.publish(smaller, self.history, allow_shrink=True)
+        changes = json.loads((destination / "changes.json").read_text(encoding="utf-8"))["changes"]
+        self.assertEqual(changes[0]["change"], "no_longer_visible")
+
+    def test_missing_catalog_objects_are_refused_until_confirmed(self):
+        initial = base_catalog()
+        initial["tables"]["public.log"]["triggers"] = {"log_tg": {"definition": "SELECT 1"}}
+        mapa.publish(initial, self.history)
+        fewer_objects = copy.deepcopy(initial)
+        fewer_objects["tables"]["public.log"]["triggers"] = {}
+        del fewer_objects["tables"]["public.pedido"]["foreign_keys"]["pedido_vendedor_fk"]
+        with self.assertRaises(mapa.Refused) as ctx:
+            mapa.publish(copy.deepcopy(fewer_objects), self.history)
+        self.assertIn("log_tg", str(ctx.exception))
+        self.assertIn("pedido_vendedor_fk", str(ctx.exception))
+        self.assertEqual(self.revisions(), ["000000000001"])
+        destination, _ = mapa.publish(fewer_objects, self.history, allow_shrink=True)
+        self.assertEqual(destination.name, "000000000002")
+
+    def test_optional_object_field_can_disappear_without_losing_object(self):
+        catalog = base_catalog()
+        item_fk = catalog["tables"]["public.item"]["foreign_keys"]["item_pedido_fk"]
+        item_fk["validated"] = True
+        mapa.publish(catalog, self.history)
+        del item_fk["validated"]
+        destination, _ = mapa.publish(catalog, self.history)
+        self.assertEqual(destination.name, "000000000002")
+
+    def test_possible_rename_is_flagged(self):
+        mapa.publish(base_catalog(), self.history)
+        renamed = base_catalog()
+        renamed["tables"]["public.registro"] = renamed["tables"].pop("public.log")
+        destination, _ = mapa.publish(renamed, self.history, allow_shrink=True)
+        summary = json.loads((destination / "changes.json").read_text(encoding="utf-8"))["summary"]
+        self.assertEqual(summary["possible_renames"],
+                         [{"before": "public.log", "after": "public.registro"}])
+
+    def test_similar_scope_with_other_identity_warns(self):
+        mapa.publish(base_catalog(), self.history)
+        other = base_catalog()
+        other["scope"]["visibility"] = "leitor-catalogo"
+        _, warnings = mapa.publish(other, self.history)
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("visibility", warnings[0])
+
+    def test_scopes_command_lists_histories(self):
+        mapa.publish(base_catalog(), self.history)
+        scopes = mapa.known_scopes(self.history)
+        self.assertEqual(len(scopes), 1)
+        self.assertEqual(scopes[0]["revisions"], 1)
+        self.assertEqual(scopes[0]["scope"]["database"], "db")
+
+    def test_scope_is_read_even_when_legacy_marker_is_corrupt(self):
+        destination, _ = mapa.publish(base_catalog(), self.history)
+        (destination.parent / "scope.json").write_text("parcial", encoding="utf-8")
+        self.assertEqual(mapa.known_scopes(self.history)[0]["scope"]["project"], "p")
+
+    def test_revision_race_is_refused_without_overwrite(self):
+        mapa.publish(base_catalog(), self.history)
+        real_rename = os.rename
+
+        def rival_first(src, dst):
+            Path(dst).mkdir()
+            (Path(dst) / "catalog.json").write_text("rival", encoding="utf-8")
+            return real_rename(src, dst)
+
+        with mock.patch.object(mapa.os, "rename", side_effect=rival_first):
+            with self.assertRaises(mapa.Refused):
+                mapa.publish(base_catalog(), self.history)
+        rival = next(self.history.iterdir()) / "000000000002" / "catalog.json"
+        self.assertEqual(rival.read_text(encoding="utf-8"), "rival")
+        leftovers = [p for p in next(self.history.iterdir()).iterdir() if p.name.startswith(".")]
+        self.assertEqual(leftovers, [])
+
+    def test_publication_preserves_other_stage_directories(self):
+        destination, _ = mapa.publish(base_catalog(), self.history)
+        stale = destination.parent / ".stage-antigo"
+        stale.mkdir()
+        old = time.time() - 7200
+        os.utime(stale, (old, old))
+        fresh = destination.parent / ".stage-recente"
+        fresh.mkdir()
+        mapa.publish(base_catalog(), self.history)
+        self.assertEqual(sorted(p.name for p in destination.parent.glob(".stage-*")),
+                         [stale.name, fresh.name])
+
+
+class ValidationTests(unittest.TestCase):
+    def refused(self, catalog, fragment):
+        with self.assertRaises(ValueError) as ctx:
+            mapa.validate(catalog)
+        self.assertIn(fragment, str(ctx.exception))
+
+    def test_missing_format_names_the_field(self):
+        catalog = base_catalog()
+        del catalog["format"]
+        self.refused(catalog, "catálogo.format")
+
+    def test_boolean_is_not_format_one(self):
+        catalog = base_catalog()
+        catalog["format"] = True
+        self.refused(catalog, "Formato não suportado")
+
+    def test_partial_reading_is_refused(self):
+        catalog = base_catalog()
+        catalog["complete"] = False
+        self.refused(catalog, "leitura completa")
+
+    def test_missing_column_default_names_the_column(self):
+        catalog = base_catalog()
+        del catalog["tables"]["public.cliente"]["columns"]["id"]["default"]
+        self.refused(catalog, "columns['id'].default")
+
+    def test_primary_key_must_be_a_list(self):
+        catalog = base_catalog()
+        catalog["tables"]["public.cliente"]["primary_key"] = "id"
+        self.refused(catalog, "primary_key")
+
+    def test_fk_pairs_must_match(self):
+        catalog = base_catalog()
+        catalog["tables"]["public.item"]["foreign_keys"]["item_pedido_fk"]["target_columns"] = []
+        self.refused(catalog, "target_columns")
+
+    def test_fk_target_columns_must_exist_in_mapped_target(self):
+        catalog = base_catalog()
+        catalog["tables"]["public.item"]["foreign_keys"]["item_pedido_fk"]["target_columns"] = ["x"]
+        self.refused(catalog, "inexistentes")
+
+    def test_fk_to_external_table_is_accepted(self):
+        catalog = base_catalog()
+        catalog["tables"]["public.log"]["foreign_keys"]["ext"] = fk(["x"], "outro.tabela", ["y"])
+        mapa.validate(catalog)
+
+    def test_index_needs_column_list_but_accepts_expressions(self):
+        catalog = base_catalog()
+        catalog["tables"]["public.log"]["indexes"]["ix"] = {"columns": ["lower(x)"], "unique": False}
+        mapa.validate(catalog)
+        catalog["tables"]["public.log"]["indexes"]["ix"] = {"unique": True}
+        self.refused(catalog, "indexes['ix'].columns")
+
+    def test_fk_flags_must_be_boolean(self):
+        catalog = base_catalog()
+        catalog["tables"]["public.item"]["foreign_keys"]["item_pedido_fk"]["enforced"] = "no"
+        self.refused(catalog, "enforced")
+
+
+class CardinalityTests(unittest.TestCase):
+    def setUp(self):
+        self.tables = base_catalog()["tables"]
+        for tbl in self.tables.values():
+            for relation in tbl["foreign_keys"].values():
+                relation.update(enforced=True, validated=True)
+
+    def card(self, child, name):
+        return mapa.cardinalities(self.tables, self.tables[child],
+                                  self.tables[child]["foreign_keys"][name])
+
+    def test_required_fk(self):
+        self.assertEqual(self.card("public.pedido", "pedido_cliente_fk")[:2], ("1", "0..N"))
+
+    def test_optional_fk(self):
+        self.assertEqual(self.card("public.pedido", "pedido_vendedor_fk")[:2], ("0..1", "0..N"))
+
+    def test_unique_source_limits_children_to_one(self):
+        self.assertEqual(self.card("public.perfil", "perfil_fk")[:2], ("1", "0..1"))
+
+    def test_unknown_nullability(self):
+        self.tables["public.pedido"]["columns"]["cliente_id"]["nullable"] = None
+        self.assertEqual(self.card("public.pedido", "pedido_cliente_fk")[0], "?..1")
+
+    def test_match_full_with_one_not_null_column_is_required(self):
+        self.tables["public.nota"] = table(
+            {"a": column(nullable=False), "b": column(nullable=True)},
+            fks={"f": fk(["a", "b"], "public.item", ["pedido_id", "seq"], match="FULL",
+                         enforced=True, validated=True)})
+        self.assertEqual(self.card("public.nota", "f")[0], "1")
+        self.tables["public.nota"]["foreign_keys"]["f"]["match"] = "SIMPLE"
+        self.assertEqual(self.card("public.nota", "f")[0], "0..1")
+
+    def test_target_without_unique_key_allows_many_parents(self):
+        self.tables["public.alvo"] = table({"k": column()})
+        self.tables["public.fonte"] = table({"k": column()},
+                                            fks={"f": fk(["k"], "public.alvo", ["k"],
+                                                         enforced=True, validated=True)})
+        parents, _, notes = self.card("public.fonte", "f")
+        self.assertEqual(parents, "1..N")
+        self.assertIn("alvo sem chave única declarada", notes)
+
+    def test_superset_of_unique_key_still_one_parent(self):
+        self.tables["public.fonte"] = table({"a": column(), "b": column()},
+                                            fks={"f": fk(["a", "b"], "public.item",
+                                                         ["pedido_id", "seq"],
+                                                         enforced=True, validated=True)})
+        self.assertEqual(self.card("public.fonte", "f")[0], "1")
+
+    def test_external_target_is_flagged(self):
+        self.tables["public.fonte"] = table({"k": column()},
+                                            fks={"f": fk(["k"], "outro.alvo", ["k"])})
+        parents, _, notes = self.card("public.fonte", "f")
+        self.assertEqual(parents, "0..?")
+        self.assertIn("unicidade do alvo não verificada", notes)
+
+    def test_fk_without_known_enforcement_or_validation_cannot_guarantee_a_parent(self):
+        relation = self.tables["public.pedido"]["foreign_keys"]["pedido_cliente_fk"]
+        for flag in ("enforced", "validated"):
+            with self.subTest(flag=flag):
+                for state in (False, None):
+                    if state is None:
+                        relation.pop(flag)
+                    else:
+                        relation[flag] = state
+                    parents, _, notes = self.card("public.pedido", "pedido_cliente_fk")
+                    self.assertEqual(parents, "0..1")
+                    self.assertTrue(notes)
+                relation[flag] = True
+
+
+class GraphTests(unittest.TestCase):
+    def test_labels_escape_quotes_and_mark_external_nodes(self):
+        tables = base_catalog()["tables"]
+        tables['public."a.b"'] = table({"x": column()}, fks={"f": fk(["x"], "x.y", ["z"])})
+        text = mapa.graph(tables)
+        self.assertNotIn('"a.b"', text)
+        self.assertIn("#34;", text)
+        self.assertIn("externa ao mapa", text)
+
+    def test_cut_keeps_neighbourhood_and_counts_omitted_edges(self):
+        tables = base_catalog()["tables"]
+        text = mapa.cut(tables, ["public.item"], 1)
+        self.assertIn("public.pedido", text)
+        self.assertNotIn("public.perfil", text)
+        self.assertIn("style", text)
+        self.assertIn("ligam o recorte", text)
+        deeper = mapa.cut(tables, ["public.item"], 2)
+        self.assertIn("public.cliente", deeper)
+
+    def test_cut_suggests_close_names(self):
+        with self.assertRaises(ValueError) as ctx:
+            mapa.cut(base_catalog()["tables"], ["public.pedidos"], 1)
+        self.assertIn("public.pedido", str(ctx.exception))
+
+
+class CliTests(Temp):
+    def run_cli(self, *args):
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONIOENCODING"}
+        return subprocess.run([sys.executable, str(SCRIPTS / "mapa.py"), *map(str, args)],
+                              capture_output=True, env=env)
+
+    def test_legacy_invocation_prints_utf8_path(self):
+        source = self.tmp / "leitura.json"
+        source.write_text(json.dumps(base_catalog()), encoding="utf-8")
+        result = self.run_cli(source, self.history)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        printed = Path(result.stdout.decode("utf-8").strip())
+        self.assertTrue((printed / "catalog.json").is_file())
+        self.assertIn("ç", str(printed))
+
+    def test_refusal_exits_with_readable_message(self):
+        empty = base_catalog()
+        empty["tables"] = {}
+        source = self.tmp / "vazio.json"
+        source.write_text(json.dumps(empty), encoding="utf-8")
+        result = self.run_cli("publicar", source, self.history)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Publicação recusada", result.stderr.decode("utf-8"))
+
+    def test_recorte_and_escopos_commands(self):
+        source = self.tmp / "leitura.json"
+        source.write_text(json.dumps(base_catalog()), encoding="utf-8")
+        revision = Path(self.run_cli(source, self.history).stdout.decode("utf-8").strip())
+        cut = self.run_cli("recorte", revision, "--tabela", "public.perfil", "--profundidade", "1")
+        self.assertEqual(cut.returncode, 0, cut.stderr)
+        self.assertTrue(cut.stdout.decode("utf-8").startswith("flowchart LR"))
+        scopes = json.loads(self.run_cli("escopos", self.history).stdout.decode("utf-8"))
+        self.assertEqual(scopes[0]["revisions"], 1)
+
+
+SQLITE_DDL = """
+create table cliente(id integer primary key, email text unique, nome text);
+create table "pedido.x"(
+  id integer primary key,
+  cliente_id int not null references cliente(id),
+  comprador_id int references Cliente,
+  total numeric(10,2) default 0 check (total >= 0),
+  -- check (comentario) não é restrição
+  constraint ck_obs check (cliente_id <> ')')
+);
+create table item(pedido_id int not null, seq int not null, sku text, primary key(pedido_id, seq),
+  foreign key(pedido_id) references "pedido.x"(id) on delete cascade) without rowid;
+create table nota(pedido_id int, seq int, foreign key(seq, pedido_id) references item);
+create table quebrada(a int references item);
+create table livre(codigo text primary key, valor int);
+create table estrita(codigo text primary key, valor int) strict;
+create table gerada(a int, b int generated always as (a * 2) stored, c int as (a + 1));
+create unique index ux_parcial on livre(valor) where valor > 0;
+create unique index ux_expr on cliente(lower(nome));
+create index ix_expr on "pedido.x"(lower(cast(total as text)), cliente_id desc) where total > 0;
+create trigger tg_cliente after insert on cliente begin select 1; end;
+"""
+
+
+class SqliteCollectorTests(Temp):
+    def setUp(self):
+        super().setUp()
+        self.db = self.tmp / "app ç.db"
+        conn = sqlite3.connect(self.db)
+        conn.executescript(SQLITE_DDL)
+        conn.commit()
+        conn.close()
+        self.scope = {"project": "p", "environment": "teste", "engine": "sqlite",
+                      "instance": "local", "database": "app", "schemas": ["main"],
+                      "visibility": "arquivo"}
+
+    def collect(self):
+        return coletar_sqlite.collect(self.db, dict(self.scope))
+
+    def test_file_is_not_modified(self):
+        before = hashlib.sha256(self.db.read_bytes()).hexdigest()
+        self.collect()
+        self.assertEqual(hashlib.sha256(self.db.read_bytes()).hexdigest(), before)
+        self.assertFalse(Path(str(self.db) + "-journal").exists())
+
+    def test_missing_file_is_not_created(self):
+        with self.assertRaises(FileNotFoundError):
+            coletar_sqlite.collect(self.tmp / "nao-existe.db", dict(self.scope))
+        self.assertFalse((self.tmp / "nao-existe.db").exists())
+
+    def test_primary_key_nullability_rules(self):
+        tables = self.collect()["tables"]
+        self.assertFalse(tables["main.cliente"]["columns"]["id"]["nullable"])  # alias do rowid
+        self.assertTrue(tables["main.livre"]["columns"]["codigo"]["nullable"])  # PK rowid comum
+        self.assertFalse(tables["main.estrita"]["columns"]["codigo"]["nullable"])
+        self.assertFalse(tables["main.item"]["columns"]["seq"]["nullable"])
+        self.assertTrue(tables["main.item"]["without_rowid"])
+        self.assertTrue(tables["main.estrita"]["strict"])
+
+    def test_omitted_fk_target_uses_parent_pk_in_order(self):
+        nota = self.collect()["tables"]["main.nota"]["foreign_keys"]
+        (spec,) = nota.values()
+        self.assertEqual(spec["columns"], ["seq", "pedido_id"])
+        self.assertEqual(spec["target_columns"], ["pedido_id", "seq"])
+
+    def test_fk_target_name_is_resolved_case_insensitively_and_quoted(self):
+        tables = self.collect()["tables"]
+        targets = {f["target"] for f in tables['main."pedido.x"']["foreign_keys"].values()}
+        self.assertEqual(targets, {"main.cliente"})
+        (item_fk,) = tables["main.item"]["foreign_keys"].values()
+        self.assertEqual(item_fk["target"], 'main."pedido.x"')
+        self.assertEqual(item_fk["on_delete"], "CASCADE")
+
+    def test_incompatible_omitted_target_is_kept_out_of_foreign_keys(self):
+        catalog = self.collect()
+        quebrada = catalog["tables"]["main.quebrada"]
+        self.assertEqual(quebrada["foreign_keys"], {})
+        self.assertEqual(len(quebrada["invalid_foreign_keys"]), 1)
+        self.assertTrue(any("FK inválida" in n for n in catalog["notes"]))
+
+    def test_checks_respect_strings_and_comments(self):
+        checks = self.collect()["tables"]['main."pedido.x"']["checks"]
+        self.assertEqual(checks["ck_obs"]["definition"], "cliente_id <> ')'")
+        self.assertIn("check(total >= 0)", checks)
+        self.assertEqual(len(checks), 2)
+
+    def test_unique_keys_exclude_partial_and_expression_indexes(self):
+        tables = self.collect()["tables"]
+        self.assertEqual(list(tables["main.cliente"]["unique_keys"].values()), [["email"]])
+        self.assertEqual(tables["main.livre"]["unique_keys"], {})
+        self.assertEqual(tables["main.livre"]["indexes"]["ux_parcial"]["predicate"], "valor > 0")
+
+    def test_expression_index_parts_and_order(self):
+        ix = self.collect()["tables"]['main."pedido.x"']["indexes"]["ix_expr"]
+        self.assertEqual(ix["columns"], ["lower(cast(total as text))", "cliente_id"])
+        self.assertEqual(ix["descending"], [False, True])
+
+    def test_generated_columns_and_triggers(self):
+        tables = self.collect()["tables"]
+        self.assertEqual(tables["main.gerada"]["columns"]["b"]["generated"], "stored")
+        self.assertEqual(tables["main.gerada"]["columns"]["c"]["generated"], "virtual")
+        self.assertIn("tg_cliente", tables["main.cliente"]["triggers"])
+
+    def test_collected_catalog_publishes_and_draws(self):
+        destination, _ = mapa.publish(self.collect(), self.history)
+        graph = (destination / "graph.mmd").read_text(encoding="utf-8")
+        self.assertIn("main.nota", graph)
+        self.assertIn("pais por filho 0..1", graph)
+
+    def test_cli_writes_output_file(self):
+        out = self.tmp / "leitura.json"
+        result = subprocess.run([sys.executable, str(SCRIPTS / "coletar_sqlite.py"), str(self.db),
+                                 "--projeto", "p", "--ambiente", "teste", "--saida", str(out)],
+                                capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        catalog = json.loads(out.read_text(encoding="utf-8"))
+        self.assertEqual(catalog["scope"]["database"], "app ç.db")
+        self.assertTrue(catalog["complete"])
+
+
+@unittest.skipUnless(os.environ.get("INVESTIGAR_PSQL") and os.environ.get("INVESTIGAR_PG_URL"),
+                     "defina INVESTIGAR_PSQL e INVESTIGAR_PG_URL para testar a consulta PostgreSQL")
+class PostgresQueryTests(Temp):
+    def test_query_output_publishes(self):
+        out = self.tmp / "pg.json"
+        result = subprocess.run(
+            [os.environ["INVESTIGAR_PSQL"], os.environ["INVESTIGAR_PG_URL"], "-X", "-q",
+             "-v", "ON_ERROR_STOP=1", "-At", "-f", str(SCRIPTS / "catalogo_postgresql.sql"),
+             "-o", str(out)], capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        catalog = json.loads(out.read_text(encoding="utf-8"))
+        destination, _ = mapa.publish(catalog, self.history, allow_empty=True)
+        self.assertTrue((destination / "graph.mmd").is_file())
+
+
+if __name__ == "__main__":
+    unittest.main()

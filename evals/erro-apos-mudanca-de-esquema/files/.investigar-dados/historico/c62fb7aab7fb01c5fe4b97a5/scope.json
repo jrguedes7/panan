@@ -1,0 +1,11 @@
+{
+  "database": "loja.db",
+  "engine": "sqlite",
+  "environment": "local",
+  "instance": "sqlite-local",
+  "project": "loja",
+  "schemas": [
+    "main"
+  ],
+  "visibility": "arquivo-somente-leitura"
+}

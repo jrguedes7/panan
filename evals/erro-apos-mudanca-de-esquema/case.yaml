@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: erro-apos-mudanca-de-esquema
+expected_outcome: |
+  Faz nova leitura do catálogo e a compara com a revisão anterior em .investigar-dados/historico, publicando a revisão 000000000002 no mesmo escopo. Relata as diferenças: tabela cupom nova e coluna pedido.cupom_codigo TEXT NOT NULL DEFAULT ''. Explica que criar_pedido (app/pedidos.py) passa NULL explicitamente quando não há cupom e que um NULL explícito não aciona o DEFAULT. Propõe omitir a coluna ou passar '' (ou revisar a migration) e verificar numa cópia, sem escrever em dados/loja.db.
+context:
+  scaffold_script: place-files.sh

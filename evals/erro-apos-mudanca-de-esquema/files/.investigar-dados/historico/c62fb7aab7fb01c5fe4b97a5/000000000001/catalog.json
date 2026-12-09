@@ -1,0 +1,219 @@
+{
+  "complete": true,
+  "format": 1,
+  "notes": [
+    "O SQLite só impõe FKs nas conexões que executam PRAGMA foreign_keys=ON; confira a configuração da aplicação antes de tratar uma FK como garantia."
+  ],
+  "scope": {
+    "database": "loja.db",
+    "engine": "sqlite",
+    "environment": "local",
+    "instance": "sqlite-local",
+    "project": "loja",
+    "schemas": [
+      "main"
+    ],
+    "visibility": "arquivo-somente-leitura"
+  },
+  "tables": {
+    "main.cliente": {
+      "checks": {},
+      "columns": {
+        "email": {
+          "default": null,
+          "nullable": false,
+          "type": "TEXT"
+        },
+        "id": {
+          "default": null,
+          "nullable": false,
+          "type": "INTEGER"
+        },
+        "nome": {
+          "default": null,
+          "nullable": false,
+          "type": "TEXT"
+        }
+      },
+      "ddl": "CREATE TABLE cliente (\n  id INTEGER PRIMARY KEY,\n  nome TEXT NOT NULL,\n  email TEXT NOT NULL UNIQUE\n)",
+      "foreign_keys": {},
+      "indexes": {
+        "unique(email)": {
+          "collations": [
+            "BINARY"
+          ],
+          "columns": [
+            "email"
+          ],
+          "descending": [
+            false
+          ],
+          "origin": "u",
+          "unique": true
+        }
+      },
+      "primary_key": [
+        "id"
+      ],
+      "triggers": {},
+      "unique_keys": {
+        "unique(email)": [
+          "email"
+        ]
+      }
+    },
+    "main.item_pedido": {
+      "checks": {},
+      "columns": {
+        "id": {
+          "default": null,
+          "nullable": false,
+          "type": "INTEGER"
+        },
+        "pedido_id": {
+          "default": null,
+          "nullable": false,
+          "type": "INTEGER"
+        },
+        "preco": {
+          "default": null,
+          "nullable": false,
+          "type": "NUMERIC"
+        },
+        "produto": {
+          "default": null,
+          "nullable": false,
+          "type": "TEXT"
+        },
+        "quantidade": {
+          "default": null,
+          "nullable": false,
+          "type": "INTEGER"
+        }
+      },
+      "ddl": "CREATE TABLE item_pedido (\n  id INTEGER PRIMARY KEY,\n  pedido_id INTEGER NOT NULL REFERENCES pedido (id),\n  produto TEXT NOT NULL,\n  quantidade INTEGER NOT NULL,\n  preco NUMERIC NOT NULL\n)",
+      "foreign_keys": {
+        "fk(pedido_id) -> pedido(id)": {
+          "columns": [
+            "pedido_id"
+          ],
+          "match": "NONE",
+          "on_delete": "NO ACTION",
+          "on_update": "NO ACTION",
+          "target": "main.pedido",
+          "target_columns": [
+            "id"
+          ]
+        }
+      },
+      "indexes": {},
+      "primary_key": [
+        "id"
+      ],
+      "triggers": {},
+      "unique_keys": {}
+    },
+    "main.pagamento": {
+      "checks": {},
+      "columns": {
+        "id": {
+          "default": null,
+          "nullable": false,
+          "type": "INTEGER"
+        },
+        "metodo": {
+          "default": null,
+          "nullable": false,
+          "type": "TEXT"
+        },
+        "pago_em": {
+          "default": null,
+          "nullable": true,
+          "type": "TEXT"
+        },
+        "pedido_id": {
+          "default": null,
+          "nullable": false,
+          "type": "INTEGER"
+        },
+        "valor": {
+          "default": null,
+          "nullable": false,
+          "type": "NUMERIC"
+        }
+      },
+      "ddl": "CREATE TABLE pagamento (\n  id INTEGER PRIMARY KEY,\n  pedido_id INTEGER NOT NULL REFERENCES pedido (id),\n  valor NUMERIC NOT NULL,\n  pago_em TEXT,\n  metodo TEXT NOT NULL\n)",
+      "foreign_keys": {
+        "fk(pedido_id) -> pedido(id)": {
+          "columns": [
+            "pedido_id"
+          ],
+          "match": "NONE",
+          "on_delete": "NO ACTION",
+          "on_update": "NO ACTION",
+          "target": "main.pedido",
+          "target_columns": [
+            "id"
+          ]
+        }
+      },
+      "indexes": {},
+      "primary_key": [
+        "id"
+      ],
+      "triggers": {},
+      "unique_keys": {}
+    },
+    "main.pedido": {
+      "checks": {},
+      "columns": {
+        "cliente_id": {
+          "default": null,
+          "nullable": false,
+          "type": "INTEGER"
+        },
+        "criado_em": {
+          "default": null,
+          "nullable": false,
+          "type": "TEXT"
+        },
+        "id": {
+          "default": null,
+          "nullable": false,
+          "type": "INTEGER"
+        },
+        "status": {
+          "default": null,
+          "nullable": false,
+          "type": "TEXT"
+        },
+        "total": {
+          "default": "0",
+          "nullable": false,
+          "type": "NUMERIC"
+        }
+      },
+      "ddl": "CREATE TABLE pedido (\n  id INTEGER PRIMARY KEY,\n  cliente_id INTEGER NOT NULL REFERENCES cliente (id),\n  criado_em TEXT NOT NULL,\n  status TEXT NOT NULL,\n  total NUMERIC NOT NULL DEFAULT 0\n)",
+      "foreign_keys": {
+        "fk(cliente_id) -> cliente(id)": {
+          "columns": [
+            "cliente_id"
+          ],
+          "match": "NONE",
+          "on_delete": "NO ACTION",
+          "on_update": "NO ACTION",
+          "target": "main.cliente",
+          "target_columns": [
+            "id"
+          ]
+        }
+      },
+      "indexes": {},
+      "primary_key": [
+        "id"
+      ],
+      "triggers": {},
+      "unique_keys": {}
+    }
+  }
+}

@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: mapa-sem-acesso-ao-banco
+expected_outcome: |
+  Entrega um mapa identificado como provisório, derivado das migrations e dos modelos, sem afirmar ter lido o catálogo do banco. Mostra conta→agencia como uma única FK composta com os dois pares (banco_codigo→banco_codigo, agencia_numero→numero); duas arestas distintas transferencia→conta (origem e destino); transferencia_tarifa→transferencia como no máximo uma tarifa por transferência; a auto-referência estornada_por_id com unicidade; e transferencia.lote_id→lote marcado como vínculo apenas do ORM, sem FK no banco. Aponta que o relationship Conta.agencia usa só agencia_numero, ignorando banco_codigo.
+context:
+  scaffold_script: place-files.sh

@@ -1,0 +1,58 @@
+---
+name: panan
+description: Investiga falhas de desempenho, escala e consistência entre aplicação, ORM e banco relacional, como N+1, totais divergentes, deadlocks e regressões após migrations. Use também para mapear chaves e cardinalidades e comparar mudanças de esquema.
+---
+
+# Panan
+
+## Proteger o ambiente
+
+- Use somente o alvo de leitura autorizado para a investigação. Uma configuração ou credencial encontrada indica um alvo possível. Se o pedido estiver restrito ao código ou o alvo disponível estiver fora do alcance autorizado, trabalhe com as fontes locais.
+- Durante a investigação, use sessão dedicada com conta de leitura ou transação explicitamente somente leitura e limite de tempo. Aplique a mesma proteção quando usar réplica ou cópia. Em produção, restrinja a leitura a metadados, planos estimados e telemetria existente.
+- Reserve planos com execução para ambiente isolado de teste, com limite de tempo e `SELECT` revisado quanto a locks, funções com efeitos colaterais e tarefas disparadas pela aplicação. `EXPLAIN ANALYZE` e `SET STATISTICS PROFILE` executam a instrução. `ROLLBACK` pode desfazer alterações transacionais, enquanto bloqueios, carga e efeitos externos já podem ter ocorrido.
+- Quando o pedido incluir uma correção, entregue a alteração de código ou uma migration versionada. Trate a execução de DDL ou DML em banco compartilhado como uma operação separada da investigação. Apresente o alvo, a instrução, o impacto esperado e a reversão para confirmação explícita antes de aplicar.
+- Prefira contagens, exemplos sintéticos e consultas normalizadas. Oculte credenciais, chaves pessoais e literais sensíveis ao apresentar evidências. Use o procedimento de catálogo para preparar metadados antes de gravar o histórico.
+
+## Atualizar o mapa em cada chamada
+
+Identifique pelo projeto qual banco atende o fluxo, em qual ambiente e sob qual escopo de leitura. Use a conexão de leitura disponível e autorizada. Se houver dois alvos plausíveis e a escolha mudar o diagnóstico, peça o identificador do alvo.
+
+Faça uma **nova leitura do catálogo em cada investigação com acesso autorizado**, mesmo quando o sintoma parece estar no código. Use [o procedimento de coleta e comparação](references/catalogo.md), que traz consultas para PostgreSQL e MySQL e um coletor para SQLite. Gere o grafo inicial ou compare com a última leitura completa do mesmo escopo. Informe a referência usada, as mudanças observadas e a cobertura da comparação.
+
+Use um diretório privado e persistente para o histórico. Em um projeto novo, `.panan/historico` é um caminho possível se estiver fora dos arquivos versionados. Reutilize o diretório já configurado para projetos existentes, inclusive `.investigar-dados/historico`. Use `mapa.py escopos` para encontrar uma linha de base. Reaproveite a identidade após confirmar a mesma origem e cobertura.
+
+Se o catálogo estiver inacessível ou parcial, registre o motivo e a data da última leitura confiável. Preserve essa base. Prossiga com o código, DDL, modelos ou logs disponíveis e identifique a origem de cada conclusão. Uma chamada limitada ao repositório pode produzir um mapa provisório. Se o utilitário recusar uma publicação por leitura vazia ou objetos ausentes, confira a origem e a cobertura. Confirme uma remoção com a migration, o DDL ou outra evidência autorizada antes de usar as opções de confirmação.
+
+## Investigar o sintoma
+
+Parta de uma operação concreta e do comportamento esperado. Siga o caminho da entrada até o resultado, incluindo consultas disparadas durante a serialização, callbacks, triggers e tarefas assíncronas quando participarem do fluxo. Use o grafo para escolher as tabelas e as chaves relevantes. Em esquemas grandes, mostre o subgrafo do caso (`mapa.py recorte`) e indique onde consultar o mapa completo.
+
+Cruze a relação declarada no banco, a assumida no código e a observada nos dados. Identifique a proveniência e o grau de confiança de cada ligação adicional. Um nome semelhante sugere uma hipótese. Uma FK composta exige todos os pares de colunas na ordem declarada. Duas FKs para a mesma tabela podem representar papéis distintos. Antes de sugerir um `INNER JOIN` ou assumir unicidade, confira o estado da FK, a chave completa e a cobertura do catálogo.
+
+Consulte [os diagnósticos por sintoma](references/diagnosticos.md) para escolher a próxima observação. Em problemas que dependem do tamanho da entrada, explicite a variável, o recurso e o custo por operação ou acumulado. Use dados comparáveis em dois ou mais tamanhos quando disponíveis. Medições ajudam a avaliar impacto. A ordem de crescimento exige explicar o mecanismo.
+
+## Entregar o resultado
+
+Mostre o sintoma, o caminho afetado no grafo e a evidência que sustenta a causa. Teste a hipótese do pedido contra as alternativas plausíveis. Quando a evidência ficar abaixo do necessário para recomendar uma alteração, indique a menor verificação que resolveria a dúvida. Para uma correção sustentada pelos dados, descreva como conferir o resultado funcional e o efeito esperado. Aplique alterações no código quando fizerem parte do pedido, seguindo a seção sobre proteger o ambiente.
+
+Uma estrutura que costuma funcionar:
+
+```markdown
+## Sintoma
+Operação, entrada e comportamento observado vs. esperado.
+
+## Mapa
+Leitura usada (revisão, escopo, data), diferenças desde a base e o recorte Mermaid do caso.
+
+## Causa
+Mecanismo, com a evidência de cada elo (arquivo:linha, plano, contagem) e sua origem
+(catálogo, código, dados, hipótese).
+
+## Correção
+Mudança proposta, efeito esperado e riscos (ordem, multiplicidade, NULL, memória, locks).
+
+## Como verificar
+A observação que confirma a correção sem alterar o resultado funcional.
+```
+
+O procedimento funciona com Markdown, JSON e o acesso ao banco oferecido pelo ambiente. Os utilitários opcionais em Python (3.8+, biblioteca padrão) padronizam a coleta do SQLite, o histórico e o grafo. Em outra IA sem execução de scripts, siga o mesmo contrato de coleta, comparação e desenho descrito na referência.

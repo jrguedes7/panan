@@ -1,0 +1,12 @@
+/investigar-dados.zip
+/panan.zip
+/.investigar-dados/
+/.panan/
+/.claude/settings.local.json
+/.env
+/.env.local
+/panan-workspace/iteration-*/
+/panan-workspace/skill-snapshot/
+__pycache__/
+*.py[cod]
+.pytest_cache/

@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: total-divergente-dois-joins
+expected_outcome: |
+  Explica que a consulta junta pedido com duas relações 1:N independentes (item_pedido e pagamento), gerando itens × pagamentos linhas por pedido, o que multiplica SUM(p.total) e também SUM(pg.valor) e COUNT(i.id). Mostra evidência nos dados (um pedido concreto ou o total correto de um mês comparado ao do relatório). Propõe agregar itens e pagamentos por pedido antes de juntar (subconsultas/CTEs) e não usar DISTINCT sobre valores. Não escreve no banco.
+context:
+  scaffold_script: place-files.sh

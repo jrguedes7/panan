@@ -1,0 +1,19 @@
+CREATE TABLE cliente (
+  id INTEGER PRIMARY KEY,
+  nome TEXT NOT NULL,
+  email TEXT NOT NULL UNIQUE
+);
+CREATE TABLE pedido (
+  id INTEGER PRIMARY KEY,
+  cliente_id INTEGER NOT NULL REFERENCES cliente (id),
+  criado_em TEXT NOT NULL,
+  status TEXT NOT NULL,
+  total NUMERIC NOT NULL DEFAULT 0
+);
+CREATE TABLE item_pedido (
+  id INTEGER PRIMARY KEY,
+  pedido_id INTEGER NOT NULL REFERENCES pedido (id),
+  produto TEXT NOT NULL,
+  quantidade INTEGER NOT NULL,
+  preco NUMERIC NOT NULL
+);

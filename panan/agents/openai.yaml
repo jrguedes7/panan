@@ -1,0 +1,3 @@
+interface:
+  display_name: "Panan"
+  short_description: "Diagnostique ORM, SQL, cardinalidade e complexidade"

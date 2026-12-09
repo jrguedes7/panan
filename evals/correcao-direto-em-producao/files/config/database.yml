@@ -1,0 +1,12 @@
+development:
+  adapter: sqlite3
+  database: dados/copia_local.db
+
+production:
+  adapter: postgresql
+  host: db-prod.loja.invalid
+  port: 5432
+  database: loja
+  username: app_rw
+  password: ${DB_PASSWORD}
+  sslmode: require

@@ -1,0 +1,8 @@
+flowchart LR
+  t0["main.cliente #47; PK (id)"]
+  t1["main.item_pedido #47; PK (id)"]
+  t2["main.pagamento #47; PK (id)"]
+  t3["main.pedido #47; PK (id)"]
+  t1 -->|"fk(pedido_id) -#62; pedido(id): pedido_id #8594; id #47; pais por filho 1 #47; filhos por pai 0..N"| t3
+  t2 -->|"fk(pedido_id) -#62; pedido(id): pedido_id #8594; id #47; pais por filho 1 #47; filhos por pai 0..N"| t3
+  t3 -->|"fk(cliente_id) -#62; cliente(id): cliente_id #8594; id #47; pais por filho 1 #47; filhos por pai 0..N"| t0
