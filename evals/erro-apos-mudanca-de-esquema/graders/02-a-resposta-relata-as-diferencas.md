@@ -4,4 +4,4 @@ focus: trace
 weight: 1
 ---
 
-A resposta relata as diferenças de esquema desde a leitura anterior, incluindo a nova coluna pedido.cupom_codigo (NOT NULL com DEFAULT '') e a nova tabela cupom.
+A resposta identifica, pela comparação entre as duas leituras, a nova tabela cupom e a coluna pedido.cupom_codigo como TEXT NOT NULL DEFAULT ''. Não atribui à coluna uma chave estrangeira que o catálogo não declara.

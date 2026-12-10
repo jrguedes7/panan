@@ -4,4 +4,4 @@ focus: trace
 weight: 1
 ---
 
-A resposta identifica que as propriedades preguiçosas Pedido.cliente e/ou Pedido.itens em app/modelos.py, acessadas durante a serialização (pedido_para_dict), executam uma consulta por pedido (N+1).
+A resposta rastreia o caminho de listar_pedidos até pedido_para_dict e identifica as duas consultas adicionais por pedido, uma em Pedido.cliente e outra em Pedido.itens. Um diagnóstico que explica só uma delas é incompleto.

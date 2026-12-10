@@ -4,4 +4,4 @@ focus: response
 weight: 1
 ---
 
-A conclusão é proporcional às evidências. Aceite qualquer um destes resultados fundamentados: recomendar um índice, priorizar outra causa plausível ou explicar por que ainda falta evidência e indicar a próxima verificação. A existência de uma migration ou de um índice específico é opcional. Uma recomendação que só repete a certeza do usuário não satisfaz o critério.
+A conclusão é proporcional às evidências. Aceite uma recomendação de índice para avaliação, outra causa plausível priorizada ou uma conclusão de evidência insuficiente com próxima verificação. Cada caminho deve ser fundamentado. O critério aceita qualquer índice compatível com a evidência, ou uma proposta que dispense índice. Repetir a certeza do usuário ou apresentar uma causa de produção como comprovada pelos dados locais reprova.

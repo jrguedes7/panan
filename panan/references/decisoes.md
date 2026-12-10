@@ -2,8 +2,8 @@
 
 ## Localizar a decisão aplicável
 
-1. Identifique o repositório, a parte do sistema investigada e a revisão examinada. Em um monorepo, confira as decisões do componente e as do projeto que se aplicam a ele.
-2. Use a convenção do projeto. Sem convenção já adotada, procure em `docs/adr/`, `docs/rfcs/` e nos locais de arquitetura apontados pelo projeto. Use termos do fluxo, como componente, tabela, ORM, migration e problema observado. No catálogo privado autorizado, busque investigações relacionadas do mesmo escopo. Se usar `rg`, delimite a busca às pastas relevantes, incluindo arquivos ocultos e ignorados ao buscar em `.panan/investigacoes/`.
+1. Identifique o repositório e a parte do sistema investigada. Consulte a revisão Git quando ela for necessária para comparar versões ou determinar qual decisão se aplica. Em um monorepo, confira as decisões do componente e as do projeto que o afetam.
+2. Faça uma busca direcionada nos diretórios de arquitetura e de achados privados autorizados. Use a convenção do projeto ou comece por `docs/adr/` e `docs/rfcs/`. Busque termos do fluxo, como componente, tabela, ORM, migration e sintoma. Em `.panan/investigacoes/`, inclua arquivos ignorados quando usar `rg`. Amplie a busca se encontrar uma referência relevante fora desses diretórios.
 3. Leia os documentos relevantes e confirme se valem para o ambiente, componente e versão analisados. Siga o vínculo para a decisão substituta e confira seu status. Uma RFC em discussão ou uma decisão proposta oferece contexto. A posição vigente vem da decisão aprovada aplicável e de revisões que a substituam explicitamente. Quando os documentos conflitarem e a precedência ficar indefinida, registre o conflito e prossiga com os fatos observáveis.
 4. Compare a decisão com o código, as migrations e, quando autorizado, a leitura atual do catálogo ou a telemetria. Cite o ID do registro e a evidência observada. Identifique alinhamento, divergência da implementação, premissa alterada ou evidência insuficiente. Informe a cobertura da busca quando os documentos não estiverem disponíveis ou quando nenhum se aplicar.
 

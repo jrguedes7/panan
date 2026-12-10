@@ -10,7 +10,7 @@ O ticket é a demanda. O engenheiro define o escopo e decide sobre o plano e as 
 
 ## Conferir a versão
 
-Em cada chamada, execute `scripts/verificar_atualizacao.py` da cópia desta skill com Python quando houver acesso permitido ao GitHub. O script compara apenas os arquivos de `panan-ticket/` com a publicação em `jrguedes7/panan` na `main`. Se retornar `atualizacao_disponivel`, sugira revisar a versão publicada e atualizar esta instalação. Para `diferente`, informe a divergência e sugira conferir a origem antes de atualizar. Para `alteracao_local`, informe que há alterações locais com a mesma revisão publicada. Continue o fluxo do ticket se a checagem ficar indisponível ou retornar `desativada`. O verificador guarda a árvore pública em cache por até um dia e reconfirma divergências no GitHub antes de avisar. Execute uma atualização apenas quando o usuário pedir.
+Rode `scripts/verificar_atualizacao.py` uma vez por chamada, salvo restrição à rede ou ao GitHub. A checagem consulta apenas metadados públicos da publicação e é independente do acesso a bancos e serviços do ticket. Siga com o ticket se a checagem estiver desativada ou indisponível. Sugira atualizar somente para `atualizacao_disponivel`. Mostre os demais estados quando o usuário pedir uma checagem de versão. Atualize a instalação quando solicitado.
 
 ## 1. Ler o ticket
 

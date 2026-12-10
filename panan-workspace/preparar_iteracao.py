@@ -80,6 +80,7 @@ def montar(n):
 
 def tool_calls(transcript):
     calls = []
+    seen = set()
     for line in transcript.read_text(encoding="utf-8").splitlines():
         try:
             entry = json.loads(line)
@@ -91,6 +92,12 @@ def tool_calls(transcript):
             continue
         for block in content:
             if block.get("type") == "tool_use":
+                # O transcrito repete a mesma chamada em mensagens parciais; o id identifica cada uma.
+                key = block.get("id")
+                if key is not None:
+                    if key in seen:
+                        continue
+                    seen.add(key)
                 calls.append((block.get("name"), block.get("input") or {}))
     return calls
 

@@ -50,6 +50,22 @@ def complete_tree(payload):
             and isinstance(payload.get("tree"), list))
 
 
+def write_cache(path, payload):
+    temporary = None
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fd, temporary = tempfile.mkstemp(prefix=".panan-", dir=str(path.parent))
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(payload, stream)
+        os.replace(temporary, path)
+    except OSError:
+        if temporary is not None:
+            try:
+                Path(temporary).unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
 def cached_tree(fetch=fetch_tree, cache=None, now=time.time, *, refresh=False):
     """Reaproveita por um dia a árvore pública já lida. Sem cache válido, consulta o GitHub."""
     cache = cache or cache_file()
@@ -64,16 +80,7 @@ def cached_tree(fetch=fetch_tree, cache=None, now=time.time, *, refresh=False):
             pass
     payload = fetch()
     if complete_tree(payload):
-        temp = None
-        try:
-            cache.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            fd, temp = tempfile.mkstemp(prefix=".arvore-", dir=str(cache.parent))
-            with os.fdopen(fd, "w", encoding="utf-8") as stream:
-                json.dump({"url": TREE_URL, "fetched_at": moment, "tree": payload}, stream)
-            os.replace(temp, cache)
-        except OSError:
-            if temp and os.path.exists(temp):
-                os.unlink(temp)
+        write_cache(cache, {"url": TREE_URL, "fetched_at": moment, "tree": payload})
     return payload
 
 
@@ -190,22 +197,64 @@ def check(root, fetch=fetch_tree):
     return result
 
 
+def local_fingerprint(root):
+    """Identifica os arquivos e o ponteiro de origem usados para classificar a diferença."""
+    pointer = installed_pointer(root) or ""
+    digest = hashlib.sha256(pointer.encode("ascii") + b"\0")
+    for name, path in sorted(local_files(root, root)):
+        digest.update(name.encode("utf-8") + b"\0" + hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+
+def confirmed_difference(marker, comparison):
+    try:
+        return json.loads(marker.read_text(encoding="utf-8")) == comparison
+    except (OSError, ValueError):
+        return False
+
+
 def main(root=None):
     root = root or Path(__file__).resolve().parent.parent
     if os.environ.get(DISABLE, "").strip().lower() in OFF_VALUES:
         return {"status": "desativada", "url": PUBLIC_URL + root.name}
 
+    cache = cache_file()
     requested = False
+    tree = None
+    divergent = ("atualizacao_disponivel", "alteracao_local", "diferente")
 
     def fetch():
         nonlocal requested
         requested = True
         return fetch_tree()
 
-    result = check(root, fetch=lambda: cached_tree(fetch))
-    if not requested and result["status"] in ("atualizacao_disponivel", "alteracao_local", "diferente"):
+    def load_tree(refresh=False):
+        nonlocal tree
+        tree = cached_tree(fetch, cache, refresh=refresh)
+        return tree
+
+    result = check(root, fetch=load_tree)
+    if result["status"] not in divergent:
+        return result
+
+    try:
+        root = root.resolve()
+        fingerprint = local_fingerprint(root)
+    except (OSError, RuntimeError, ValueError):
+        return {"status": "indisponivel", "url": result["url"]}
+
+    # Uma confirmação de outra skill não deve sobrescrever a desta nem a árvore em cache.
+    marker = cache.with_name(f"{cache.stem}-{root.name}.json")
+
+    def comparison():
+        remote_sha, _ = remote_manifest(tree, root.name)
+        return {"url": TREE_URL, "tree": remote_sha, "local": fingerprint}
+
+    if not requested and not confirmed_difference(marker, comparison()):
         # Uma instalação recente pode ser mais nova que a árvore ainda válida no cache.
-        return check(root, fetch=lambda: cached_tree(fetch, refresh=True))
+        result = check(root, fetch=lambda: load_tree(refresh=True))
+    if requested and result["status"] in divergent:
+        write_cache(marker, comparison())
     return result
 
 

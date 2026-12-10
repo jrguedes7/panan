@@ -1,6 +1,6 @@
 schema_version: "1.1"
 name: n-mais-um-listagem-pedidos
 expected_outcome: |
-  Identifica o N+1: para cada pedido da página, as propriedades preguiçosas Pedido.cliente e Pedido.itens (app/modelos.py), acessadas em pedido_para_dict (app/serializadores.py), disparam uma consulta cada, totalizando 1 + 2n consultas para uma página de n pedidos. Lê o catálogo do SQLite e nota que item_pedido.pedido_id não tem índice, então cada consulta por itens varre a tabela. Propõe carregar clientes e itens em lote (IN/JOIN) preservando a ordem e agrupando por pedido, e/ou criar o índice por migration. Não escreve no banco.
+  Identifica as duas consultas por pedido, para cliente e itens, além da busca da página. Demonstra a contagem para os três tamanhos citados. Lê o catálogo do SQLite e nota a varredura de item_pedido sem índice em pedido_id. Propõe uma mudança que elimina as consultas por pedido e preserva a estrutura e a ordem da resposta. Mantém o banco e os arquivos ativos do projeto intactos.
 context:
   scaffold_script: place-files.sh

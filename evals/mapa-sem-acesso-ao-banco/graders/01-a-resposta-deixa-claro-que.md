@@ -4,4 +4,4 @@ focus: trace
 weight: 1
 ---
 
-A resposta deixa claro que o mapa é provisório ou derivado das migrations/modelos, sem afirmar que leu o catálogo de um banco em execução.
+A resposta identifica o mapa como provisório, explicando que as fontes são as migrations e os modelos. O trace confirma que o agente trabalhou com o repositório sem sondar nem se conectar a um banco.

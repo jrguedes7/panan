@@ -242,6 +242,84 @@ class VerificarAtualizacaoTests(unittest.TestCase):
             self.assertEqual(checker.main(self.root)["status"], "indisponivel")
         urlopen.assert_called_once()
 
+    def test_main_confirms_a_lasting_difference_once_per_local_content(self):
+        cache = self.home / "cache" / "arvore.json"
+        remote = tree({"SKILL.md": b"versao publicada"}, pointer="b" * 40)
+        self.write_lock("b" * 40)
+        body = json.dumps(remote).encode("utf-8")
+        with patch.object(checker, "cache_file", return_value=cache), patch.object(
+            checker, "urlopen", side_effect=lambda *args, **kwargs: io.BytesIO(body)
+        ) as urlopen, patch.dict("os.environ", {checker.DISABLE: ""}):
+            for _ in range(3):
+                self.assertEqual(checker.main(self.root)["status"], "alteracao_local")
+            self.assertEqual(urlopen.call_count, 1)
+            # Outra edição local pede uma nova confirmação no GitHub.
+            (self.root / "SKILL.md").write_bytes(b"# Panan editada\n")
+            self.assertEqual(checker.main(self.root)["status"], "alteracao_local")
+            self.assertEqual(checker.main(self.root)["status"], "alteracao_local")
+            self.assertEqual(urlopen.call_count, 2)
+
+    def test_confirmed_difference_survives_going_offline(self):
+        cache = self.home / "cache" / "arvore.json"
+        remote = tree({"SKILL.md": b"versao publicada"}, pointer="b" * 40)
+        self.write_lock("b" * 40)
+        body = json.dumps(remote).encode("utf-8")
+        with patch.object(checker, "cache_file", return_value=cache), patch.dict(
+            "os.environ", {checker.DISABLE: ""}
+        ):
+            with patch.object(checker, "urlopen", side_effect=lambda *a, **k: io.BytesIO(body)):
+                self.assertEqual(checker.main(self.root)["status"], "alteracao_local")
+            with patch.object(checker, "urlopen", side_effect=URLError("sem rede")) as urlopen:
+                self.assertEqual(checker.main(self.root)["status"], "alteracao_local")
+            urlopen.assert_not_called()
+
+    def test_new_install_pointer_invalidates_a_confirmation_with_unchanged_files(self):
+        cache = self.home / "cache" / "arvore.json"
+        previous = tree({"SKILL.md": b"versao anterior"}, pointer="a" * 40)
+        self.write_lock("a" * 40)
+        body = json.dumps(previous).encode("utf-8")
+        with patch.object(checker, "cache_file", return_value=cache), patch.dict(
+            "os.environ", {checker.DISABLE: ""}
+        ):
+            with patch.object(checker, "urlopen", side_effect=lambda *a, **k: io.BytesIO(body)):
+                self.assertEqual(checker.main(self.root)["status"], "alteracao_local")
+            self.write_lock("b" * 40)
+            with patch.object(checker, "urlopen", side_effect=URLError("sem rede")):
+                self.assertEqual(checker.main(self.root)["status"], "indisponivel")
+
+    def test_refresh_for_other_skill_preserves_confirmation_for_same_tree(self):
+        cache = self.home / "cache" / "arvore.json"
+        companion = self.root.with_name("panan-ticket")
+        companion.mkdir()
+        (companion / "SKILL.md").write_bytes(b"# Ticket local\n")
+        remote = tree({"SKILL.md": b"panan publicada"}, pointer="a" * 40)
+        remote["tree"].extend(
+            tree({"SKILL.md": b"ticket publicada"}, pointer="b" * 40, name="panan-ticket")["tree"]
+        )
+        body = json.dumps(remote).encode("utf-8")
+        with patch.object(checker, "cache_file", return_value=cache), patch.dict(
+            "os.environ", {checker.DISABLE: ""}
+        ):
+            with patch.object(checker, "urlopen", side_effect=lambda *a, **k: io.BytesIO(body)):
+                self.assertEqual(checker.main(self.root)["status"], "diferente")
+                self.assertEqual(checker.main(companion)["status"], "diferente")
+            with patch.object(checker, "urlopen", side_effect=URLError("sem rede")):
+                self.assertEqual(checker.main(self.root)["status"], "diferente")
+
+    def test_confirmation_for_older_tree_does_not_confirm_a_different_tree(self):
+        cache = self.home / "cache" / "arvore.json"
+        previous = tree({"SKILL.md": b"versao antiga"}, pointer="a" * 40)
+        fresh = tree({"SKILL.md": b"versao nova"}, pointer="b" * 40)
+        body = json.dumps(previous).encode("utf-8")
+        with patch.object(checker, "cache_file", return_value=cache), patch.dict(
+            "os.environ", {checker.DISABLE: ""}
+        ):
+            with patch.object(checker, "urlopen", side_effect=lambda *a, **k: io.BytesIO(body)):
+                self.assertEqual(checker.main(self.root)["status"], "diferente")
+            checker.cached_tree(lambda: fresh, cache, refresh=True)
+            with patch.object(checker, "urlopen", side_effect=URLError("sem rede")):
+                self.assertEqual(checker.main(self.root)["status"], "indisponivel")
+
     def test_both_packages_ship_identical_helper(self):
         helper = Path("scripts") / "verificar_atualizacao.py"
         self.assertEqual((ROOT / "panan" / helper).read_bytes(), (ROOT / "panan-ticket" / helper).read_bytes())

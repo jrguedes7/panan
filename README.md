@@ -1,6 +1,6 @@
 # Panan
 
-Skill pessoal para investigar lentidão e inconsistências entre aplicação, ORM e banco relacional. Ela cruza evidências de código e catálogo, gera um grafo de chaves e relações e compara leituras do esquema. O HTML abre offline como uma rede de nós compactos, com zoom, arraste e destaque para as tabelas mais conectadas por FKs declaradas. A referência de diagnóstico cobre N+1, multiplicação de linhas, planos, concorrência e complexidade Big O. [Visualizar o grafo](panan/references/catalogo.md#visualizar-o-grafo-em-html)
+Skill pessoal para investigar lentidão e inconsistências entre aplicação, ORM e banco relacional. Com acesso autorizado, relê o catálogo e compara mudanças no esquema. Para mapear relações, destaca as tabelas principais e permite exportar sob demanda um grafo HTML offline com busca, zoom e arraste. A referência de diagnóstico cobre N+1, multiplicação de linhas, planos, concorrência e complexidade Big O. [Visualizar o grafo](panan/references/grafo.md#visualizar-o-grafo-em-html)
 
 Em cada investigação, a Panan relê as decisões relevantes do projeto e compara a decisão vigente com a evidência. Com autorização para o projeto, registra achados reutilizáveis em um catálogo privado. Uma conclusão pode virar proposta de RFC ou, após aprovação explícita, um ADR versionado. [Fluxo de investigação e decisões](panan/references/decisoes.md)
 

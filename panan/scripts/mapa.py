@@ -37,6 +37,10 @@ INDEX_DEFINITIONS = ("sql", "definition", "predicate")
 INDEX_ORDER = re.compile(r"\s+(?:(?:ASC|DESC)(?:\s+NULLS\s+(?:FIRST|LAST))?|NULLS\s+(?:FIRST|LAST))\Z",
                          re.IGNORECASE)
 DEFINITION_MAPS = ("checks", "triggers")
+# Nomes que o coletor SQLite gera a partir da definição de CHECKs anônimos e de FKs.
+DERIVED_CHECK = re.compile(r"check\((.*)\)('*)", re.DOTALL)
+DERIVED_FK = re.compile(r"fk\(.*\) -> .*\(.*\)'*", re.DOTALL)
+SQLITE_FK_COLLECTIONS = ("foreign_keys", "invalid_foreign_keys")
 LAST_READING = "last_reading.json"
 PRIVATE_DIR = 0o700
 PRIVATE_FILE = 0o600
@@ -135,9 +139,9 @@ def validate(catalog, require_complete=True):
                     f"{iw}.columns deve ser uma lista de colunas ou expressões")
             require("unique" not in index or type(index["unique"]) is bool,
                     f"{iw}.unique deve ser booleano")
-        for check_name, check in table["checks"].items():
+        for check in table["checks"].values():
             require(isinstance(check, (str, dict)),
-                    f"{where}.checks[{check_name!r}] deve ser um texto ou objeto")
+                    f"{where}.checks deve associar cada nome a um texto ou objeto")
 
 
 def label(value):
@@ -274,7 +278,22 @@ def digest(value):
     return DIGEST_PREFIX + hashlib.sha256(encode(value).encode()).hexdigest()[:16]
 
 
-def protect(tables):
+def protected_check_key(name, check):
+    """Conserva o sufixo de duplicatas e confirma que o nome veio da definição."""
+    match = DERIVED_CHECK.fullmatch(name)
+    if match is None:
+        return None
+    expression, suffix = match.groups()
+    definition = check.get("definition") if isinstance(check, dict) else check
+    if not isinstance(definition, str):
+        return None
+    summary = digest(definition)
+    if expression != definition and digest(expression) != summary:
+        return None
+    return f"check({summary}){suffix}"
+
+
+def protect(tables, engine=""):
     """Troca as definições SQL por resumos estáveis. Nomes, tipos e defaults ficam legíveis."""
     tables = copy.deepcopy(tables)
     for table in tables.values():
@@ -306,12 +325,20 @@ def protect(tables):
             items = table.get(kind)
             if not isinstance(items, dict):
                 continue
-            for name, item in items.items():
+            for name, item in sorted(items.items()):
+                if engine == "sqlite" and kind == "checks":
+                    protected_name = protected_check_key(name, item)
+                    if protected_name is not None and protected_name != name:
+                        while protected_name in items:
+                            protected_name += "'"
+                        del items[name]
+                        name = protected_name
                 if isinstance(item, dict):
                     if item.get("definition") is not None:
                         item["definition"] = digest(item["definition"])
                 elif item is not None:
-                    items[name] = digest(item)
+                    item = digest(item)
+                items[name] = item
     return tables
 
 
@@ -401,21 +428,43 @@ def similar_scopes(root, scope, own_id):
     return result
 
 
-def missing_catalog_objects(old_tables, new_tables):
+def sqlite_generated_names(collection, kind):
+    if kind == "checks":
+        return {name for name, item in collection.items()
+                if protected_check_key(name, item) is not None}
+    return {name for name in collection if DERIVED_FK.fullmatch(name) is not None}
+
+
+def missing_catalog_objects(old_tables, new_tables, engine=""):
     for table_name in sorted(old_tables.keys() & new_tables.keys()):
         old = old_tables[table_name]
         new = new_tables[table_name]
+        generated_losses = {"checks": 0, "foreign_keys": 0}
         for kind in CATALOG_COLLECTIONS:
             before = old.get(kind, {})
             after = new.get(kind, {})
             if isinstance(before, dict) and isinstance(after, dict):
-                for name in sorted(before.keys() - after.keys()):
-                    yield f"{table_name}.{kind}[{name!r}]"
+                removed = before.keys() - after.keys()
+                if engine == "sqlite" and (kind == "checks" or kind in SQLITE_FK_COLLECTIONS):
+                    before_generated = sqlite_generated_names(before, kind)
+                    after_generated = sqlite_generated_names(after, kind)
+                    # Uma chave reaproveitada por um CHECK anônimo não preserva um nome explícito.
+                    removed |= after_generated & before.keys()
+                    removed -= before_generated
+                    # Validar ou reparar a FK pode movê-la entre as duas coleções.
+                    category = "checks" if kind == "checks" else "foreign_keys"
+                    generated_losses[category] += len(before_generated) - len(after_generated)
+                for name in sorted(removed):
+                    yield f"{table_name}.{kind}[{name!r}]", 1
+        # Os nomes derivados mudam junto com a definição e podem expor expressões SQL.
+        for kind, lost in generated_losses.items():
+            if lost > 0:
+                yield f"{table_name}.{kind}[{lost} sem nome próprio]", lost
         for name in sorted(set(old["primary_key"]) - set(new["primary_key"])):
-            yield f"{table_name}.primary_key[{name!r}]"
+            yield f"{table_name}.primary_key[{name!r}]", 1
 
 
-def guard_baseline(old_tables, new_tables, allow_empty, allow_shrink):
+def guard_baseline(old_tables, new_tables, allow_empty, allow_shrink, engine=""):
     if not new_tables and not allow_empty:
         raise Refused(
             "A leitura não contém tabelas. Isso costuma indicar banco, esquema ou permissão "
@@ -424,11 +473,13 @@ def guard_baseline(old_tables, new_tables, allow_empty, allow_shrink):
     if allow_shrink:
         return
     vanished = sorted(old_tables.keys() - new_tables.keys())
-    missing = [*vanished, *missing_catalog_objects(old_tables, new_tables)]
+    missing_objects = list(missing_catalog_objects(old_tables, new_tables, engine))
+    missing = [*vanished, *(name for name, _ in missing_objects)]
     if missing:
         sample = ", ".join(missing[:10]) + (" ..." if len(missing) > 10 else "")
+        total = len(vanished) + sum(count for _, count in missing_objects)
         raise Refused(
-            f"{len(missing)} objeto(s) da linha de base deixaram de aparecer, incluindo "
+            f"{total} objeto(s) da linha de base deixaram de aparecer, incluindo "
             f"{len(vanished)} de {len(old_tables)} tabelas ({sample}). Confirme a identidade e "
             "as permissões do alvo e verifique a alteração de esquema antes de usar "
             "--permitir-reducao. A linha de base foi preservada.")
@@ -452,10 +503,11 @@ def publish(catalog, root, allow_empty=False, allow_shrink=False, keep_definitio
                 f"Primeira revisão deste escopo, mas existe o histórico {other['id']} do mesmo "
                 f"projeto e banco com outra identidade: {encode(other['differs'])}. Se for o "
                 "mesmo alvo, repita a leitura com o escopo idêntico para comparar com ele.")
-    guard_baseline(old_tables, catalog["tables"], allow_empty, allow_shrink)
+    engine = catalog["scope"]["engine"].casefold()
+    guard_baseline(old_tables, catalog["tables"], allow_empty, allow_shrink, engine)
     # A comparação usa sempre os resumos, inclusive diante de uma base antiga em texto.
-    old_view = protect(old_tables)
-    new_view = protect(catalog["tables"])
+    old_view = protect(old_tables, engine)
+    new_view = protect(catalog["tables"], engine)
     changes = list(diff(old_view, new_view)) if last else []
     now = datetime.now(timezone.utc).isoformat()
     if last and not changes:
@@ -570,7 +622,7 @@ def html_changes(path, engine):
                 "Caminho da alteração inválido")
         require(kind in ("added", "no_longer_visible", "changed"), "Tipo de alteração inválido")
         if (engine.casefold() == "sqlite" and len(parts) >= 3 and parts[1] == "checks"
-                and re.fullmatch(r"check\(.*\)'*", parts[2], flags=re.DOTALL)):
+                and DERIVED_CHECK.fullmatch(parts[2])):
             # O coletor usa a própria expressão como nome de um CHECK anônimo.
             parts = [*parts[:2], f"CHECK sem nome ({digest(parts[2])})", *parts[3:]]
         entry = {"path": parts, "kind": kind}

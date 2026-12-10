@@ -15,6 +15,7 @@ import sys
 import tempfile
 import time
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest import mock
 
@@ -258,6 +259,53 @@ class PublishTests(Temp):
         self.assertEqual(self.revisions(), ["000000000001"])
         destination, _ = mapa.publish(fewer_objects, self.history, allow_shrink=True)
         self.assertEqual(destination.name, "000000000002")
+
+    def test_changed_sqlite_check_and_fk_names_derived_from_sql_are_not_losses(self):
+        catalog = base_catalog()
+        catalog["scope"]["engine"] = "sqlite"
+        log = catalog["tables"]["public.log"]
+        log["checks"] = {"check(x > 0)": {"definition": "x > 0"}, "ck_nomeado": "x < 99"}
+        pedido = catalog["tables"]["public.pedido"]
+        pedido["foreign_keys"] = {
+            "fk(cliente_id) -> public.cliente(id)": fk(["cliente_id"], "public.cliente", ["id"])}
+        mapa.publish(copy.deepcopy(catalog), self.history)
+
+        log["checks"] = {"check(x >= 0)": {"definition": "x >= 0"}, "ck_nomeado": "x < 99"}
+        pedido["foreign_keys"] = {
+            "fk(cliente_id) -> public.log(x)": fk(["cliente_id"], "public.log", ["x"])}
+        destination, _ = mapa.publish(copy.deepcopy(catalog), self.history)
+        self.assertEqual(destination.name, "000000000002")
+
+        log["checks"] = {"ck_nomeado": "x < 99"}
+        with self.assertRaises(mapa.Refused) as ctx:
+            mapa.publish(copy.deepcopy(catalog), self.history)
+        self.assertIn("checks[1 sem nome próprio]", str(ctx.exception))
+        self.assertNotIn("x >= 0", str(ctx.exception))
+        log["checks"] = {"check(x >= 0)": {"definition": "x >= 0"}}
+        with self.assertRaises(mapa.Refused) as ctx:
+            mapa.publish(catalog, self.history)
+        self.assertIn("ck_nomeado", str(ctx.exception))
+
+    def test_derived_names_are_only_relaxed_for_sqlite(self):
+        catalog = base_catalog()
+        catalog["tables"]["public.log"]["checks"] = {"check(x > 0)": "x > 0"}
+        mapa.publish(copy.deepcopy(catalog), self.history)
+        catalog["tables"]["public.log"]["checks"] = {"check(x >= 0)": "x >= 0"}
+        with self.assertRaises(mapa.Refused):
+            mapa.publish(catalog, self.history)
+
+    def test_sqlite_named_check_that_looks_generated_still_blocks_a_loss(self):
+        catalog = base_catalog()
+        catalog["scope"]["engine"] = "sqlite"
+        log = catalog["tables"]["public.log"]
+        log["checks"] = {"check(x > 0)": {"definition": "x > 1"}}
+        first, _ = mapa.publish(copy.deepcopy(catalog), self.history)
+        for expression in ("x > 0", "x > 1"):
+            with self.subTest(expression=expression):
+                log["checks"] = {f"check({expression})": {"definition": expression}}
+                with self.assertRaisesRegex(mapa.Refused, r"check\(x > 0\)"):
+                    mapa.publish(catalog, self.history)
+        self.assertEqual(self.revisions(), [first.name])
 
     def test_optional_object_field_can_disappear_without_losing_object(self):
         catalog = base_catalog()
@@ -649,6 +697,48 @@ class SqliteCollectorTests(Temp):
         graph = (destination / "graph.mmd").read_text(encoding="utf-8")
         self.assertIn("main.nota", graph)
         self.assertIn("pais por filho 0..1", graph)
+
+    def test_changed_sqlite_anonymous_check_stays_private_and_compares_with_old_snapshot(self):
+        with closing(sqlite3.connect(self.db)) as conn:
+            conn.execute("CREATE TABLE marcador (valor TEXT CHECK(valor <> 'literal-inicial'))")
+        first, _ = mapa.publish(self.collect(), self.history)
+        path = first / "catalog.json"
+        published = path.read_text(encoding="utf-8")
+        self.assertNotIn("literal-inicial", published)
+
+        # A v0.1.0 resumia a definição mas deixava a expressão na chave.
+        legacy = json.loads(published)
+        checks = legacy["tables"]["main.marcador"]["checks"]
+        (protected_key,) = checks
+        checks["check(valor <> 'literal-inicial')"] = checks.pop(protected_key)
+        path.write_text(json.dumps(legacy), encoding="utf-8")
+        same, _ = mapa.publish(self.collect(), self.history)
+        self.assertEqual(same, first)
+
+        with closing(sqlite3.connect(self.db)) as conn:
+            conn.execute("DROP TABLE marcador")
+            conn.execute("CREATE TABLE marcador (valor TEXT CHECK(valor <> 'literal-novo'))")
+        changed, _ = mapa.publish(self.collect(), self.history)
+        self.assertNotEqual(changed, first)
+        self.assertNotIn("literal-", (changed / "catalog.json").read_text(encoding="utf-8"))
+        report = (changed / "changes.json").read_text(encoding="utf-8")
+        self.assertNotIn("literal-", report)
+        check_changes = [change["change"] for change in json.loads(report)["changes"]
+                         if change["path"][:2] == ["main.marcador", "checks"]]
+        self.assertCountEqual(check_changes, ["no_longer_visible", "added"])
+
+    def test_repairing_invalid_sqlite_fk_is_reported_without_requiring_loss_override(self):
+        first, _ = mapa.publish(self.collect(), self.history)
+        with closing(sqlite3.connect(self.db)) as conn:
+            conn.execute("DROP TABLE quebrada")
+            conn.execute("CREATE TABLE quebrada (a int REFERENCES cliente)")
+        changed, _ = mapa.publish(self.collect(), self.history)
+        self.assertNotEqual(changed, first)
+        report = json.loads((changed / "changes.json").read_text(encoding="utf-8"))
+        self.assertIn(["main.quebrada", "invalid_foreign_keys"],
+                      [change["path"] for change in report["changes"]])
+        self.assertIn(["main.quebrada", "foreign_keys", "fk(a) -> cliente(id)"],
+                      [change["path"] for change in report["changes"]])
 
     def test_cli_writes_output_file(self):
         out = self.tmp / "leitura.json"

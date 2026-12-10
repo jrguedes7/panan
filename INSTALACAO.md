@@ -70,8 +70,11 @@ $arquivos = @(
     'agents/openai.yaml'
     'assets/grafo.html'
     'references/catalogo.md'
+    'references/catalogo-formato.md'
+    'references/catalogo-motores.md'
     'references/decisoes.md'
     'references/diagnosticos.md'
+    'references/grafo.md'
     'scripts/mapa.py'
     'scripts/coletar_sqlite.py'
     'scripts/verificar_atualizacao.py'
@@ -95,17 +98,17 @@ No macOS ou Linux, crie a pasta no destino da tabela e copie os mesmos arquivos 
 
 ## Atualizar ou voltar à versão anterior
 
-1. Localize a instalação anterior. Confira o caminho na lista de skills do cliente quando disponível. Neste ambiente, a primeira versão foi instalada em `~/.codex/skills/investigar-dados`.
+1. Localize a instalação anterior. Confira o caminho na lista de skills do cliente quando disponível. Versões anteriores à Panan usavam o nome `investigar-dados`, por exemplo `~/.codex/skills/investigar-dados`.
 2. Mova a pasta da versão anterior para um local de backup **fora das pastas de descoberta**. Assim o cliente encontra uma única cópia da skill. Se a instalação nova falhar, guarde a cópia parcial fora dessas pastas também.
 3. Instale a fonte atual em um dos destinos documentados e confirme qual versão o cliente carregou. Para instalações feitas via `npx skills@1.10.1 add`, use `npx skills@1.10.1 update panan` para buscar revisões da fonte registrada. Para voltar a uma revisão específica, instale a partir da tag correspondente ou restaure o backup ao destino original após retirar a instalação atual das pastas de descoberta. [Comando de atualização](https://github.com/vercel-labs/skills/blob/main/docs/commands.md#skills-update)
 
-O histórico de catálogo e os achados privados ficam no diretório autorizado para cada projeto. Mantenha esses arquivos nos caminhos persistentes já usados pela Panan.
+O histórico de catálogo e os achados ficam em diretórios privados. Para continuar a leitura do mesmo escopo, a Panan reutiliza o histórico já adotado pelo projeto, salvo restrição de escrita local. Na primeira leitura, ela oferece criar a linha de base se ainda faltar autorização para o destino. O registro de achados segue a autorização de armazenamento dada pelo projeto.
 
 ### Aviso de atualização
 
-A cada chamada, a Panan e a Panan Ticket tentam comparar a cópia usada com a pasta correspondente na branch `main` de `jrguedes7/panan`. A checagem usa Python 3.8+ e uma consulta de leitura à árvore pública do GitHub. Alterações no README ou na outra skill ficam fora dessa comparação. Se a instalação guardar a revisão original da pasta, o aviso distingue uma atualização publicada de uma diferença só na cópia local. Sem esse ponteiro, o aviso informa apenas que há diferença e sugere revisar a origem. A investigação ou o fluxo do ticket pode continuar quando a checagem ficar indisponível. [API de árvores do GitHub](https://docs.github.com/en/rest/git/trees#get-a-tree)
+A Panan e a Panan Ticket tentam comparar a skill em uso com a pasta correspondente na branch `main` de `jrguedes7/panan` a cada chamada. O verificador usa Python 3.8+ e consulta apenas metadados públicos da publicação no GitHub. Essa checagem é independente do acesso ao banco e respeita restrições de rede ou do GitHub. A skill sugere atualizar quando o verificador identifica uma atualização disponível. Em uma checagem pedida diretamente, ela também informa divergências sem origem identificada, alterações locais e falhas da consulta. [API de árvores do GitHub](https://docs.github.com/en/rest/git/trees#get-a-tree)
 
-A árvore pública fica em cache por até um dia, em `%LOCALAPPDATA%\panan` no Windows ou em `~/.cache/panan` nos demais sistemas. A comparação com os arquivos locais continua a cada chamada. Havendo divergência com o cache, o verificador consulta o GitHub novamente antes de avisar. Uma publicação pode levar até um dia para ser percebida se o cache ainda corresponder à cópia local. O aviso desta versão acompanha a `main`, inclusive quando a instalação está fixada em uma tag. Para desligar a consulta à rede, defina a variável abaixo. A checagem passa a retornar `desativada`.
+A árvore pública fica em cache por até um dia, em `%LOCALAPPDATA%\panan` no Windows ou em `~/.cache/panan` nos demais sistemas. Ao detectar uma divergência ainda sem confirmação, o verificador reconsulta o GitHub. A confirmação fica em um arquivo por skill e pode ser reutilizada offline enquanto a árvore em cache for válida e a árvore correspondente, os arquivos locais e o ponteiro de origem permanecerem iguais. Uma publicação pode levar até um dia para ser percebida. Em uma instalação fixada em tag, compare releases no GitHub para escolher a próxima versão. Para desativar a checagem, defina a variável abaixo.
 
 ```sh
 export PANAN_VERIFICAR_ATUALIZACAO=0
@@ -120,7 +123,7 @@ npx skills@1.10.1 update panan-ticket -g
 
 ## Verificar a instalação
 
-No Codex, abra uma nova sessão e procure `$panan` no seletor de skills. Se a atualização ainda não aparecer, reinicie o cliente. No Claude Code, digite `/panan`. Para conferir a cópia no Windows, compare os hashes de origem e destino na mesma sessão do PowerShell usada para instalar.
+No Codex, procure `$panan` no seletor de skills, inclusive em uma conversa existente. Se a atualização ainda não aparecer, reinicie o cliente e reabra a conversa. No Claude Code, digite `/panan`. Para conferir a cópia no Windows, compare os hashes de origem e destino na mesma sessão do PowerShell usada para instalar. [Documentação de skills do Codex](https://learn.chatgpt.com/docs/build-skills#create-a-skill)
 
 ```powershell
 foreach ($arquivo in $arquivos) {
