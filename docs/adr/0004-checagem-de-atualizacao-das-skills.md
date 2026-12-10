@@ -3,6 +3,7 @@
 - **Estado** Aprovado
 - **Data da decisão** 2026-12-09
 - **Escopo** Panan e Panan Ticket
+- **Complementado por** [ADR-0010](0010-avisar-apenas-atualizacoes-com-origem-verificavel.md)
 
 ## Contexto
 

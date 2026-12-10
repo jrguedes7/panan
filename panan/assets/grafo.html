@@ -276,12 +276,18 @@
       else origin.querySelector("[aria-current='true']")?.focus({preventScroll: true});
     }
 
+    function neighborCount(count) {
+      return count === 1 ? "1 tabela vizinha distinta" : `${count} tabelas vizinhas distintas`;
+    }
+
     function drawHighlights() {
       const nodes = highlights.map(table => {
         const button = element("button", table.name, "result");
         button.type = "button";
         if (table.name === selected) button.setAttribute("aria-current", "true");
-        button.append(element("small", `${table.degree} vizinhas · ${table.incoming} referenciam esta · ${table.outgoing} referenciadas`));
+        const incomingVerb = table.incoming === 1 ? "referencia" : "referenciam";
+        button.append(element("small",
+          `${neighborCount(table.degree)} · ${table.incoming} ${incomingVerb} esta · esta referencia ${table.outgoing}`));
         button.addEventListener("click", () => choose(table.name, highlightList));
         return button;
       });
@@ -725,7 +731,7 @@
       details.append(element("p", table.pk.length ? "Chave primária · " + table.pk.join(", ") : "Sem chave primária declarada", "muted"));
       const principal = mainTables.get(selected);
       if (principal) {
-        details.append(element("p", `Principal por FKs · ${principal.degree} tabelas vizinhas distintas`, "flag added"));
+        details.append(element("p", `Principal por FKs · ${neighborCount(principal.degree)}`, "flag added"));
       }
       const grid = element("table", "", "columns");
       const head = grid.createTHead().insertRow();

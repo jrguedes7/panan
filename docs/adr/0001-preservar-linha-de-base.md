@@ -3,6 +3,7 @@
 - **Estado** Aprovado
 - **Data do registro** 2026-12-09
 - **Escopo** Publicação de revisões do catálogo na Panan
+- **Complementado por** [ADR-0009](0009-comparar-restricoes-sqlite-com-nomes-gerados.md)
 
 ## Contexto
 

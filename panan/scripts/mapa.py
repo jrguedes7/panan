@@ -429,10 +429,34 @@ def similar_scopes(root, scope, own_id):
 
 
 def sqlite_generated_names(collection, kind):
+    if not isinstance(collection, dict):
+        return set()
     if kind == "checks":
         return {name for name, item in collection.items()
                 if protected_check_key(name, item) is not None}
     return {name for name in collection if DERIVED_FK.fullmatch(name) is not None}
+
+
+def sqlite_generated_constraints(table):
+    checks = sqlite_generated_names(table.get("checks", {}), "checks")
+    foreign_keys = set().union(*(sqlite_generated_names(table.get(kind, {}), kind)
+                                 for kind in SQLITE_FK_COLLECTIONS))
+    return {"CHECK": checks, "FK": foreign_keys}
+
+
+def sqlite_disappeared_warnings(old_tables, new_tables):
+    for table_name in sorted(old_tables):
+        before = sqlite_generated_constraints(old_tables[table_name])
+        after = sqlite_generated_constraints(new_tables.get(table_name, {}))
+        for kind, names in before.items():
+            disappeared = names - after[kind]
+            if disappeared:
+                display_names = ", ".join(repr(name) for name in sorted(disappeared)[:10])
+                if len(disappeared) > 10:
+                    display_names += " ..."
+                yield (f"Identificadores gerados de {kind} ausentes em {table_name!r} "
+                       f"({len(disappeared)} no total, {display_names}). "
+                       "Confira a migration ou o DDL para distinguir alteração de remoção.")
 
 
 def missing_catalog_objects(old_tables, new_tables, engine=""):
@@ -519,6 +543,8 @@ def publish(catalog, root, allow_empty=False, allow_shrink=False, keep_definitio
             warnings.append("A opção --manter-definicoes só afeta novas revisões. "
                             "A revisão existente foi preservada.")
         return last, warnings
+    if last and engine == "sqlite":
+        warnings.extend(sqlite_disappeared_warnings(old_view, new_view))
     report = {"baseline": last.name if last else None, "changes": changes,
               "summary": summarize(old_view, new_view, changes) if last else None,
               "published_at": now}
@@ -621,10 +647,11 @@ def html_changes(path, engine):
         require(isinstance(parts, list) and parts and all(is_name(p) for p in parts),
                 "Caminho da alteração inválido")
         require(kind in ("added", "no_longer_visible", "changed"), "Tipo de alteração inválido")
-        if (engine.casefold() == "sqlite" and len(parts) >= 3 and parts[1] == "checks"
-                and DERIVED_CHECK.fullmatch(parts[2])):
-            # O coletor usa a própria expressão como nome de um CHECK anônimo.
-            parts = [*parts[:2], f"CHECK sem nome ({digest(parts[2])})", *parts[3:]]
+        if engine.casefold() == "sqlite" and len(parts) >= 3 and parts[1] == "checks":
+            check = DERIVED_CHECK.fullmatch(parts[2])
+            if check:
+                expression, suffix = check.groups()
+                parts = [*parts[:2], f"CHECK sem nome ({digest(expression)}){suffix}", *parts[3:]]
         entry = {"path": parts, "kind": kind}
         if len(parts) in (3, 4):
             fields = {

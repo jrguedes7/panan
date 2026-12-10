@@ -242,11 +242,14 @@ class MapaHtmlTests(unittest.TestCase):
         fixture["scope"]["engine"] = "sqlite"
         origin = self.write_catalog("catalog.json", fixture)
         expression = "x <> 'literal-fixture'"
+        summary = "sha256:" + hashlib.sha256(json.dumps(expression).encode("utf-8")).hexdigest()[:16]
         changes = {
             "baseline": "000000000001",
             "changes": [
                 {"path": ["financeiro.movimento", "checks", f"check({expression})"],
                  "change": "no_longer_visible", "before": {"definition": expression}},
+                {"path": ["financeiro.movimento", "checks", f"check({summary})''"],
+                 "change": "added", "after": {"definition": summary}},
                 {"path": ["financeiro.movimento", "checks", "validacao_nomeada"],
                  "change": "added", "after": {"definition": expression}},
             ],
@@ -256,8 +259,13 @@ class MapaHtmlTests(unittest.TestCase):
         report.write_text(raw, encoding="utf-8")
         source = self.export(origin, self.workspace / "sem-expressao.html")
         self.assertNotIn("literal-fixture", decoded_source(source))
-        self.assertIn("CHECK sem nome", decoded_source(source))
-        self.assertIn("validacao_nomeada", decoded_source(source))
+        embedded = re.search(r'<script type="application/json" id="catalog-data">(.*?)</script>',
+                             source, re.DOTALL)
+        self.assertIsNotNone(embedded)
+        entries = json.loads(embedded[1])["comparison"]["changes"]
+        self.assertEqual([entry["path"][2] for entry in entries],
+                         [f"CHECK sem nome ({summary})", f"CHECK sem nome ({summary})''",
+                          "validacao_nomeada"])
         self.assertEqual(report.read_text(encoding="utf-8"), raw)
 
     @unittest.skipIf(os.name == "nt", "o Windows não usa os bits de permissão POSIX")

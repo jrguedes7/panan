@@ -273,8 +273,14 @@ class PublishTests(Temp):
         log["checks"] = {"check(x >= 0)": {"definition": "x >= 0"}, "ck_nomeado": "x < 99"}
         pedido["foreign_keys"] = {
             "fk(cliente_id) -> public.log(x)": fk(["cliente_id"], "public.log", ["x"])}
-        destination, _ = mapa.publish(copy.deepcopy(catalog), self.history)
+        destination, warnings = mapa.publish(copy.deepcopy(catalog), self.history)
         self.assertEqual(destination.name, "000000000002")
+        self.assertEqual(len(warnings), 2)
+        self.assertIn("public.log", warnings[0])
+        self.assertIn(mapa.digest("x > 0"), warnings[0])
+        self.assertNotIn("x > 0", warnings[0])
+        self.assertIn("public.pedido", warnings[1])
+        self.assertIn("fk(cliente_id) -> public.cliente(id)", warnings[1])
 
         log["checks"] = {"ck_nomeado": "x < 99"}
         with self.assertRaises(mapa.Refused) as ctx:
@@ -285,6 +291,78 @@ class PublishTests(Temp):
         with self.assertRaises(mapa.Refused) as ctx:
             mapa.publish(catalog, self.history)
         self.assertIn("ck_nomeado", str(ctx.exception))
+
+    def test_sqlite_generated_check_disappearance_warns_even_when_count_grows(self):
+        catalog = base_catalog()
+        catalog["scope"]["engine"] = "sqlite"
+        log = catalog["tables"]["public.log"]
+        log["checks"] = {"check(x <> 'literal-privado')": "x <> 'literal-privado'"}
+        mapa.publish(catalog, self.history)
+
+        log["checks"].update({"check(x > 0)": "x > 0"})
+        _, addition_warnings = mapa.publish(catalog, self.history)
+        self.assertEqual(addition_warnings, [])
+
+        log["checks"] = {"check(x > 0)": "x > 0", "check(x < 99)": "x < 99",
+                         "check(x % 2 = 0)": "x % 2 = 0"}
+        destination, warnings = mapa.publish(catalog, self.history)
+
+        self.assertEqual(destination.name, "000000000003")
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("public.log", warnings[0])
+        self.assertIn("(1 no total", warnings[0])
+        self.assertIn(mapa.digest("x <> 'literal-privado'"), warnings[0])
+        self.assertNotIn("literal-privado", warnings[0])
+
+        del catalog["tables"]["public.log"]
+        _, removal_warnings = mapa.publish(catalog, self.history, allow_shrink=True)
+        self.assertEqual(len(removal_warnings), 1)
+        self.assertIn("public.log", removal_warnings[0])
+        self.assertIn("(3 no total", removal_warnings[0])
+        for expression in ("x > 0", "x < 99", "x % 2 = 0"):
+            self.assertIn(mapa.digest(expression), removal_warnings[0])
+
+    def test_sqlite_generated_fk_moving_between_collections_does_not_warn(self):
+        catalog = base_catalog()
+        catalog["scope"]["engine"] = "sqlite"
+        pedido = catalog["tables"]["public.pedido"]
+        name = "fk(cliente_id) -> public.cliente(id)"
+        relation = fk(["cliente_id"], "public.cliente", ["id"])
+        pedido["invalid_foreign_keys"] = {name: dict(relation, problem="inválida")}
+        mapa.publish(catalog, self.history)
+
+        pedido["invalid_foreign_keys"].clear()
+        pedido["foreign_keys"][name] = relation
+        destination, warnings = mapa.publish(catalog, self.history)
+
+        self.assertEqual(destination.name, "000000000002")
+        self.assertEqual(warnings, [])
+
+    def test_sqlite_removed_table_warning_lists_ten_checks_but_preserves_full_diff(self):
+        catalog = base_catalog()
+        catalog["scope"]["engine"] = "sqlite"
+        expressions = [f"x > {number}" for number in range(12)]
+        catalog["tables"]["public.log"]["checks"] = {
+            f"check({expression})": expression for expression in expressions
+        }
+        mapa.publish(catalog, self.history)
+
+        del catalog["tables"]["public.log"]
+        destination, warnings = mapa.publish(catalog, self.history, allow_shrink=True)
+
+        names = sorted(f"check({mapa.digest(expression)})" for expression in expressions)
+        sample = ", ".join(repr(name) for name in names[:10])
+        self.assertEqual(len(warnings), 1)
+        self.assertIn(f"(12 no total, {sample} ...)", warnings[0])
+        for omitted in names[10:]:
+            self.assertNotIn(omitted, warnings[0])
+
+        report = json.loads((destination / "changes.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(report["changes"]), 1)
+        removed = report["changes"][0]
+        self.assertEqual(removed["path"], ["public.log"])
+        self.assertEqual(removed["change"], "no_longer_visible")
+        self.assertEqual(sorted(removed["before"]["checks"]), names)
 
     def test_derived_names_are_only_relaxed_for_sqlite(self):
         catalog = base_catalog()
@@ -712,14 +790,19 @@ class SqliteCollectorTests(Temp):
         (protected_key,) = checks
         checks["check(valor <> 'literal-inicial')"] = checks.pop(protected_key)
         path.write_text(json.dumps(legacy), encoding="utf-8")
-        same, _ = mapa.publish(self.collect(), self.history)
+        same, same_warnings = mapa.publish(self.collect(), self.history)
         self.assertEqual(same, first)
+        self.assertEqual(len(same_warnings), 1)
+        self.assertIn("Nenhuma revisão nova", same_warnings[0])
 
         with closing(sqlite3.connect(self.db)) as conn:
             conn.execute("DROP TABLE marcador")
             conn.execute("CREATE TABLE marcador (valor TEXT CHECK(valor <> 'literal-novo'))")
-        changed, _ = mapa.publish(self.collect(), self.history)
+        changed, warnings = mapa.publish(self.collect(), self.history)
         self.assertNotEqual(changed, first)
+        self.assertEqual(len(warnings), 1)
+        self.assertIn(protected_key, warnings[0])
+        self.assertNotIn("literal-", warnings[0])
         self.assertNotIn("literal-", (changed / "catalog.json").read_text(encoding="utf-8"))
         report = (changed / "changes.json").read_text(encoding="utf-8")
         self.assertNotIn("literal-", report)
