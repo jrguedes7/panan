@@ -4,7 +4,7 @@ Siga a [leitura autorizada e consistente](catalogo.md#fazer-uma-nova-leitura) e 
 
 ## PostgreSQL
 
-Consulte `pg_namespace`, `pg_class`, `pg_attribute`, `pg_attrdef`, `pg_constraint` e `pg_index`. Para FKs, emparelhe `conkey` e `confkey` por posição. Capture expressões, predicados, validação de constraints e ações referenciais.
+Consulte `pg_namespace`, `pg_class`, `pg_attribute`, `pg_attrdef`, `pg_constraint`, `pg_index`, `pg_policy` e `pg_inherits`. Fixe `search_path` em `pg_catalog, pg_temp` na transação, para não chamar funções homônimas de outros esquemas. Para FKs, emparelhe `conkey` e `confkey` por posição. Capture expressões, predicados, validação de constraints e ações referenciais.
 
 ## MySQL e MariaDB
 

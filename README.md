@@ -30,7 +30,7 @@ O histórico do catálogo do banco e os registros privados de investigação fic
 
 O GitHub Actions roda a suíte e verifica os pacotes instaláveis em pull requests e em pushes na `main`. [Workflow de validação](.github/workflows/validar.yml)
 
-Para reproduzir a validação na raiz do projeto, deixe `INVESTIGAR_PSQL` e `INVESTIGAR_PG_URL` vazias. A suíte roda com a biblioteca padrão do Python e pula a integração opcional com PostgreSQL. O PyYAML 6.0.2 é usado apenas pelo validador dos pacotes.
+Para reproduzir a validação na raiz do projeto, deixe `INVESTIGAR_PSQL` e `INVESTIGAR_PG_URL` vazias. A suíte roda com a biblioteca padrão do Python e pula a integração opcional com PostgreSQL. Para testar o coletor PostgreSQL, aponte `INVESTIGAR_PG_BIN` para a pasta com `initdb`, `pg_ctl` e `psql`. Os testes criam um servidor temporário e o encerram ao final. O PyYAML 6.0.2 é usado apenas pelo validador dos pacotes.
 
 ```sh
 python -m unittest discover -s tests -v
