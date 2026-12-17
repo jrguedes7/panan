@@ -17,14 +17,14 @@ Para Claude Code, use `-a claude-code`. Para disponibilizar a skill em todos os 
 
 ### Instalar uma versão estável
 
-Use a tag de uma versão publicada para reproduzir a instalação. Troque `v0.1.0` pela tag desejada. [Versões da Panan](https://github.com/jrguedes7/panan/releases)
+Use a tag de uma versão publicada para reproduzir a instalação. Os comandos abaixo instalam a `v0.2.0` após ela aparecer em Releases. [Versões da Panan](https://github.com/jrguedes7/panan/releases)
 
 ```sh
-npx skills@1.10.1 add https://github.com/jrguedes7/panan/tree/v0.1.0/panan --skill panan -a codex
-npx skills@1.10.1 add https://github.com/jrguedes7/panan/tree/v0.1.0/panan-ticket --skill panan-ticket -a codex
+npx skills@1.10.1 add https://github.com/jrguedes7/panan/tree/v0.2.0/panan --skill panan -a codex
+npx skills@1.10.1 add https://github.com/jrguedes7/panan/tree/v0.2.0/panan-ticket --skill panan-ticket -a codex
 ```
 
-Para avançar uma instalação fixada para outra versão estável, repita o comando com a nova tag e preserve o escopo original, por projeto ou global. O comando `update` usa a referência que ficou registrada na instalação.
+Para Claude Code, troque `-a codex` por `-a claude-code`. Use `-g` para instalação global. Para atualizar uma instalação fixada na `v0.1.0`, repita o comando com a tag nova e o mesmo cliente e escopo da instalação anterior. O comando `update` usa a referência que ficou registrada na instalação.
 
 ## Instalar a Panan Ticket
 

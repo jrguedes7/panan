@@ -215,6 +215,8 @@
       default: "valor padrão", type: "tipo", columns_order: "ordem das colunas",
       enforced: "ativação", validated: "validação", target: "tabela referenciada",
       target_columns: "colunas referenciadas", on_delete: "ao excluir", on_update: "ao atualizar",
+      invalid_foreign_keys: "chaves estrangeiras inválidas", triggers: "triggers",
+      policies: "políticas de linha", partitions: "partições",
     };
 
     for (const link of data.relations) {
@@ -242,6 +244,8 @@
       if (tableChanges.get(table) === "added") return "added";
       return objectChanges.get(objectKey(table, kind, name)) || "";
     }
+
+    const linkStatus = link => objectStatus(link.source, link.kind, link.name);
 
     function element(tag, text, className) {
       const node = document.createElement(tag);
@@ -354,7 +358,7 @@
       const nodes = [...points.values()];
       const edges = section.links.map(link => ({
         link, source: points.get(link.source), target: points.get(link.target),
-        status: objectStatus(link.source, "foreign_keys", link.name),
+        status: linkStatus(link),
       }));
       const coincident = new Map();
       for (const edge of edges) {
@@ -482,7 +486,9 @@
         if (control) ctx.quadraticCurveTo(control.x, control.y, b.x, b.y);
         else ctx.lineTo(b.x, b.y);
       }
+      ctx.setLineDash(edge.link.broken ? [5, 4] : []);
       ctx.stroke();
+      ctx.setLineDash([]);
       if (loop) return;
       const tangent = control || a;
       const dx = b.x - tangent.x, dy = b.y - tangent.y;
@@ -752,7 +758,7 @@
       relationButtons.clear();
       get("relations-panel").hidden = !links.length;
       for (const link of links) {
-        const status = objectStatus(link.source, "foreign_keys", link.name);
+        const status = linkStatus(link);
         const row = element("article", "", "relation " + status);
         const button = element("button", link.source + " → " + link.target);
         button.type = "button";

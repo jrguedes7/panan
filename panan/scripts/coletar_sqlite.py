@@ -15,6 +15,9 @@ import sqlite3
 import sys
 from pathlib import Path
 
+# Mude ao alterar o que é lido ou a forma do texto. O mapa.py avisa sobre a troca na comparação.
+COLLECTOR = "sqlite/2"
+ASCII_LOWER = {upper: upper + 32 for upper in range(ord("A"), ord("Z") + 1)}
 FK_NOTE = ("O SQLite só impõe FKs nas conexões que executam PRAGMA foreign_keys=ON; "
            "confira a configuração da aplicação antes de tratar uma FK como garantia.")
 
@@ -138,6 +141,21 @@ def qualified(name):
     return f"main.{name}"
 
 
+def fold(name):
+    """Compara nomes como o SQLite, que ignora a caixa somente nas letras ASCII."""
+    return name.translate(ASCII_LOWER)
+
+
+def is_parent_key(parent, refs):
+    """O SQLite só aceita como destino a PK inteira ou as colunas de um índice único completo."""
+    if sorted(r[1] for r in parent["columns"] if r[5]) == sorted(refs):
+        return True
+    # O índice também precisa usar a collation da coluna, que os PRAGMAs lidos aqui não informam.
+    return any(unique and not partial
+               and sorted(r[2] or "" for r in info if r[5]) == sorted(refs)
+               for _, unique, _, partial, info, _ in parent["indexes"])
+
+
 def unique_name(base, taken):
     name = base
     while name in taken:
@@ -161,7 +179,7 @@ def collect(path, scope):
         rows = conn.execute(
             "SELECT name, sql FROM sqlite_master WHERE type = 'table' "
             "AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY name").fetchall()
-        real_names = {name.lower(): name for name, _ in rows}
+        real_names = {fold(name): name for name, _ in rows}
         try:
             listed = {r[1]: {"without_rowid": bool(r[4]), "strict": bool(r[5])}
                       for r in conn.execute("PRAGMA main.table_list") if r[0] == "main"}
@@ -190,9 +208,10 @@ def collect(path, scope):
                                            "AND name = ?", (index,)).fetchone()
                     entry["indexes"].append((index, bool(unique), origin, bool(partial), info,
                                              idx_sql[0] if idx_sql else None))
+                # tbl_name guarda o nome como foi escrito no CREATE TRIGGER.
                 entry["triggers"] = dict(conn.execute(
-                    "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ? "
-                    "ORDER BY name", (name,)).fetchall())
+                    "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' "
+                    "AND tbl_name = ? COLLATE NOCASE ORDER BY name", (name,)).fetchall())
             except sqlite3.DatabaseError as error:
                 complete = False
                 notes.append(f"Não foi possível ler a tabela {name}: {error}")
@@ -261,35 +280,52 @@ def collect(path, scope):
         for fid in sorted(grouped):
             parts = sorted(grouped[fid])
             target_raw = parts[0][1]
-            target_name = real_names.get(target_raw.lower(), target_raw)
+            target_name = real_names.get(fold(target_raw), target_raw)
             src = [p[2] for p in parts]
             refs = [p[3] for p in parts]
-            invalid = None
+            parent = raw.get(target_name)
+            no_table = (None if fold(target_raw) in real_names
+                        else "o destino não é uma tabela deste arquivo")
+            # `invalid` tira a FK do mapa de chaves. `problem` mantém a FK e explica a falha.
+            invalid = problem = None
             if any(r is None for r in refs):
                 # Destino omitido referencia a PK ordenada do pai.
-                parent = raw.get(target_name)
                 parent_pk = ([r[1] for r in sorted((r for r in parent["columns"] if r[5]),
                                                    key=lambda r: r[5])] if parent else [])
                 if len(parent_pk) == len(src):
                     refs = parent_pk
                 else:
-                    invalid = "destino omitido e PK do pai incompatível"
-            # Um alvo inexistente continua como FK; o grafo o marca como externo ao mapa.
+                    invalid = no_table or "destino omitido e PK do pai incompatível"
+            elif parent:
+                actual = {fold(r[1]): r[1] for r in parent["columns"]}
+                unknown = [r for r in refs if fold(r) not in actual]
+                refs = [actual.get(fold(r), r) for r in refs]
+                if unknown:
+                    invalid = f"coluna de destino inexistente: {', '.join(unknown)}"
+                elif len(set(refs)) < len(refs):
+                    invalid = "coluna de destino repetida"
+                elif not is_parent_key(parent, refs):
+                    problem = "destino sem chave primária ou única correspondente"
+            else:
+                # Um alvo inexistente continua como FK; o grafo o marca como externo ao mapa.
+                problem = no_table
             spec = {"columns": src, "target": qualified(target_name), "target_columns": refs,
                     "match": parts[0][6] or "NONE", "on_update": parts[0][4],
                     "on_delete": parts[0][5]}
             base = f"fk({', '.join(src)}) -> {target_name}({', '.join(r or '?' for r in refs)})"
+            if invalid or problem:
+                spec["problem"] = invalid or problem
+                notes.append(f"FK inválida em {name}: {base} ({invalid or problem}); o SQLite "
+                             "rejeita escritas nas tabelas envolvidas quando as FKs estão ativas.")
             if invalid:
-                spec["problem"] = invalid
                 broken = table.setdefault("invalid_foreign_keys", {})
                 broken[unique_name(base, broken)] = spec
-                notes.append(f"FK inválida em {name}: {base} ({invalid}); o SQLite rejeita "
-                             "escritas nas tabelas envolvidas quando as FKs estão ativas.")
                 continue
             table["foreign_keys"][unique_name(base, table["foreign_keys"])] = spec
         tables[qualified(name)] = table
 
-    return {"format": 1, "complete": complete, "scope": scope, "tables": tables, "notes": notes}
+    return {"format": 1, "complete": complete, "collector": COLLECTOR, "scope": scope,
+            "tables": tables, "notes": notes}
 
 
 def utf8_output():
@@ -337,6 +373,9 @@ def main(argv=None):
         print(args.saida)
     else:
         sys.stdout.write(text)
+    for note in catalog["notes"]:
+        if note != FK_NOTE:
+            print(f"Aviso: {note}", file=sys.stderr)
     if not catalog["complete"]:
         print("Aviso: coleta parcial; mapa.py recusará publicá-la como linha de base.",
               file=sys.stderr)

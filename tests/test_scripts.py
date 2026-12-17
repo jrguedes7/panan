@@ -2,6 +2,7 @@
 
 Rode da raiz do projeto:  python -m pytest tests -q   (ou python -m unittest discover tests)
 O teste da consulta PostgreSQL só roda com INVESTIGAR_PSQL e INVESTIGAR_PG_URL definidos.
+Os testes do coletor em um servidor temporário ficam em test_catalogo_postgresql.py.
 """
 
 import copy
@@ -177,6 +178,48 @@ class PublishTests(Temp):
         destination, _ = mapa.publish(catalog, self.history)
         snapshot = (destination / "catalog.json").read_text(encoding="utf-8")
         self.assertNotIn("BEGIN exemplo", snapshot)
+
+    def test_policies_partitions_and_domains_are_compared_without_their_text(self):
+        catalog = base_catalog()
+        catalog["tables"]["public.log"]["columns"]["x"]["domain"] = "integer CHECK (VALUE <> 483920)"
+        catalog["tables"]["public.log"]["policies"] = {
+            "p": {"command": "SELECT", "roles": ["public"], "definition": "USING (x = 483920)"}}
+        catalog["tables"]["public.log"]["partitions"] = {
+            "public.log_a": {"definition": "FOR VALUES IN (483920)"}}
+        first, _ = mapa.publish(catalog, self.history)
+        self.assertNotIn("483920", (first / "catalog.json").read_text(encoding="utf-8"))
+        changed = copy.deepcopy(catalog)
+        changed["tables"]["public.log"]["policies"]["p"]["definition"] = "USING (x = 1)"
+        del changed["tables"]["public.log"]["partitions"]["public.log_a"]
+        second, _ = mapa.publish(changed, self.history)  # partições podem sair na rotina do banco
+        report = (second / "changes.json").read_text(encoding="utf-8")
+        self.assertNotIn("483920", report)
+        self.assertCountEqual([change["path"] for change in json.loads(report)["changes"]],
+                              [["public.log", "policies", "p", "definition"],
+                               ["public.log", "partitions", "public.log_a"]])
+        changed["tables"]["public.log"]["policies"] = {}
+        with self.assertRaisesRegex(mapa.Refused, "policies"):
+            mapa.publish(changed, self.history)
+
+    def test_differences_after_a_new_collector_or_server_are_flagged(self):
+        old = base_catalog()
+        old["server_version"] = "17.1"
+        mapa.publish(old, self.history)
+        new = copy.deepcopy(old)
+        new["collector"] = "postgresql/2"
+        new["tables"]["public.log"]["columns"]["x"]["type"] = "bigint"
+        _, warnings = mapa.publish(new, self.history)
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("O coletor mudou de não registrado para postgresql/2", warnings[0])
+        newer = copy.deepcopy(new)
+        newer["server_version"] = "18.0"
+        _, unchanged = mapa.publish(newer, self.history)
+        self.assertEqual(len(unchanged), 1)
+        self.assertIn("nos objetos cobertos", unchanged[0])
+        newer["tables"]["public.log"]["columns"]["x"]["type"] = "text"
+        _, warnings = mapa.publish(newer, self.history)
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("A versão do servidor mudou de 17.1 para 18.0", warnings[0])
 
     def test_late_reading_of_old_revision_is_not_reported_for_the_new_one(self):
         catalog = base_catalog()
@@ -587,7 +630,48 @@ class CardinalityTests(unittest.TestCase):
                 relation[flag] = True
 
 
+    def test_temporal_fk_counts_children_over_the_parent_period(self):
+        self.tables["public.cliente"] = table(
+            {"id": column(), "vigencia": column("daterange")}, pk=["id", "vigencia"])
+        pedido = self.tables["public.pedido"] = table(
+            {"cliente_id": column(), "vigencia": column("daterange")},
+            pk=["cliente_id", "vigencia"],
+            fks={"pedido_cliente_fk": fk(["cliente_id", "vigencia"], "public.cliente",
+                                         ["id", "vigencia"], period=True, enforced=True,
+                                         validated=True)})
+        parents, children, notes = self.card("public.pedido", "pedido_cliente_fk")
+        self.assertEqual((parents, children), ("1..N", "0..N"))
+        self.assertTrue(any("temporal" in note for note in notes))
+
+        pedido["unique_keys"]["cliente_unico"] = ["cliente_id"]
+        self.assertEqual(self.card("public.pedido", "pedido_cliente_fk")[:2], ("1..N", "0..1"))
+
+    def test_broken_fk_explains_the_problem(self):
+        relation = self.tables["public.pedido"]["foreign_keys"]["pedido_cliente_fk"]
+        relation["problem"] = "destino sem chave"
+        self.assertIn("FK com problema, destino sem chave",
+                      self.card("public.pedido", "pedido_cliente_fk")[2])
+
+
 class GraphTests(unittest.TestCase):
+    def test_invalid_fks_are_drawn_apart_and_reachable_from_both_sides(self):
+        tables = base_catalog()["tables"]
+        tables["public.log"]["invalid_foreign_keys"] = {
+            "fk(x) -> item(?)": {"columns": ["x"], "target": "public.item", "target_columns": [None],
+                                 "problem": 'destino "omitido"'}}
+        for focus in ("public.log", "public.item"):
+            with self.subTest(focus):
+                text = mapa.cut(tables, [focus], 1)
+                self.assertIn("public.log", text)
+                (edge,) = [line for line in text.splitlines() if "-.->" in line]
+                self.assertIn("FK inválida", edge)
+                self.assertNotIn('"omitido"', edge)
+        self.assertNotIn("-.->", mapa.cut(tables, ["public.item"], 0))
+        # O formato portátil aceita coleções montadas à mão. Conteúdo estranho não impede o mapa.
+        for odd in (None, [], {"a": None}, {"a": {"target": 3}}, {"a": {"target": "public.item"}}):
+            tables["public.log"]["invalid_foreign_keys"] = odd
+            self.assertIn("public.log", mapa.graph(tables))
+
     def test_labels_escape_quotes_and_mark_external_nodes(self):
         tables = base_catalog()["tables"]
         tables['public."a.b"'] = table({"x": column()}, fks={"f": fk(["x"], "x.y", ["z"])})
@@ -665,6 +749,42 @@ class CliTests(Temp):
         self.assertNotIn("Aviso", ignored.stderr.decode("utf-8"))
         outside = self.run_cli("html", source, "--saida", self.tmp / "grafo.html")
         self.assertNotIn("Aviso", outside.stderr.decode("utf-8"))
+
+
+    @unittest.skipUnless(os.name == "nt", "a busca do git.exe é específica do Windows")
+    def test_windows_git_uses_an_absolute_program_outside_the_project(self):
+        repository = (self.tmp / "projeto").resolve()
+        repository.mkdir()
+        (repository / ".git").write_text("gitdir: metadados\n", encoding="utf-8")
+        output_dir = repository / "saida"
+        output_dir.mkdir()
+        current_dir = (self.tmp / "sessao").resolve()
+        current_dir.mkdir()
+        (current_dir / ".git").mkdir()
+        installed_git = (self.tmp / "programas" / "git.exe").resolve()
+        entries = (".", "bin", str(current_dir), str(current_dir / "ferramentas"),
+                   str(repository / "ferramentas"),
+                   f'"{installed_git.parent}"')
+        env = {"PATH": os.pathsep.join(entries), "NoDefaultCurrentDirectoryInExePath": "original"}
+        results = [subprocess.CompletedProcess([], 0, stdout=f"{repository}\n"),
+                   subprocess.CompletedProcess([], 1)]
+
+        with mock.patch.dict(os.environ, env), mock.patch.object(Path, "cwd", return_value=current_dir), \
+                mock.patch.object(Path, "is_file", return_value=True), \
+                mock.patch.object(mapa.subprocess, "run", side_effect=results) as run:
+            self.assertEqual(mapa.versioned_by_git(output_dir / "grafo.html"), str(repository))
+            self.assertEqual(os.environ["NoDefaultCurrentDirectoryInExePath"], "original")
+
+        programs = [call.args[0][0] for call in run.call_args_list]
+        self.assertEqual(programs, [str(installed_git), str(installed_git)])
+
+    @unittest.skipUnless(os.name == "nt", "a busca do git.exe é específica do Windows")
+    def test_windows_git_skips_the_warning_if_no_absolute_program_is_found(self):
+        env = {"PATH": os.pathsep.join((".", "bin", str(self.tmp / "programas")))}
+        with mock.patch.dict(os.environ, env), mock.patch.object(Path, "is_file", return_value=False), \
+                mock.patch.object(mapa.subprocess, "run") as run:
+            self.assertIsNone(mapa.versioned_by_git(self.tmp / "grafo.html"))
+        run.assert_not_called()
 
 
 SQLITE_DDL = """
@@ -822,6 +942,87 @@ class SqliteCollectorTests(Temp):
                       [change["path"] for change in report["changes"]])
         self.assertIn(["main.quebrada", "foreign_keys", "fk(a) -> cliente(id)"],
                       [change["path"] for change in report["changes"]])
+
+    def execute(self, script):
+        with closing(sqlite3.connect(self.db)) as conn:
+            conn.executescript(script)
+
+    def test_trigger_is_found_when_the_table_name_uses_another_case(self):
+        self.execute("create trigger tg_caixa after insert on CLIENTE begin select 2; end;")
+        self.assertEqual(sorted(self.collect()["tables"]["main.cliente"]["triggers"]),
+                         ["tg_caixa", "tg_cliente"])
+
+    def test_fk_target_column_is_resolved_like_sqlite_does(self):
+        self.execute("create table Usuario(Id integer primary key, Código text unique);"
+                     "create table acesso(u int not null references usuario(ID));"
+                     "create table outro(c text references Usuario(CÓDIGO));")
+        catalog = self.collect()
+        (relation,) = catalog["tables"]["main.acesso"]["foreign_keys"].values()
+        self.assertEqual((relation["target"], relation["target_columns"]), ("main.Usuario", ["Id"]))
+        self.assertNotIn("problem", relation)
+        # Fora do ASCII o SQLite diferencia a caixa, portanto esta FK é inválida.
+        (broken,) = catalog["tables"]["main.outro"]["invalid_foreign_keys"].values()
+        self.assertEqual(broken["problem"], "coluna de destino inexistente: CÓDIGO")
+        mapa.publish(catalog, self.history)
+
+    def test_reported_problems_match_what_sqlite_rejects(self):
+        parents = ("create table p(id integer primary key, a int, b int, c int, d int unique);"
+                   "create unique index parcial on p(a) where a > 0;"
+                   "create unique index expressao on p(abs(b));"
+                   "create unique index par on p(b, c);"
+                   "create table pk(a int, b int, primary key(a, b));"
+                   "create table semrowid(a text primary key) without rowid;"
+                   "create view v as select id from p;"
+                   "insert into p values (1, 1, 1, 1, 1); insert into pk values (1, 1);"
+                   "insert into semrowid values ('1');")
+        cases = {"p(ID)": 1, "p(d)": 1, "p": 1, "p(b, c)": 2, "p(c, b)": 2, "pk(b, a)": 2, "pk": 2,
+                 "semrowid(A)": 1, "p(nada)": 1, "p(a)": 1, "p(b)": 1, "p(c)": 1, "p(rowid)": 1,
+                 "pk(a)": 1, "pk(a, a)": 2, "sumiu": 1, "sumiu(id)": 1, "v(id)": 1}
+        self.execute(parents + "".join(
+            f"create table f{i}(x text, y text, foreign key({'x, y' if size == 2 else 'x'}) "
+            f"references {target});" for i, (target, size) in enumerate(cases.items())))
+        tables = self.collect()["tables"]
+        with closing(sqlite3.connect(self.db)) as conn:
+            conn.execute("pragma foreign_keys = on")
+            for i, target in enumerate(cases):
+                with self.subTest(target):
+                    try:
+                        conn.execute(f"insert into f{i} values ('1', '1')")
+                        rejected = False
+                    except sqlite3.Error as error:
+                        self.assertNotIn("constraint failed", str(error))
+                        rejected = True
+                    table_ = tables[f"main.f{i}"]
+                    specs = [*table_["foreign_keys"].values(),
+                             *table_.get("invalid_foreign_keys", {}).values()]
+                    self.assertEqual(["problem" in spec for spec in specs], [rejected])
+
+    def test_broken_fks_reach_every_command(self):
+        self.execute("create table pedido(cliente_id int references cliente__old(id));")
+        out, page = self.tmp / "leitura.json", self.tmp / "grafo.html"
+
+        def run(script, *args):
+            result = subprocess.run([sys.executable, str(SCRIPTS / script), *map(str, args)],
+                                    capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout.decode("utf-8"), result.stderr.decode("utf-8")
+
+        reason = "não é uma tabela deste arquivo"
+        _, collected = run("coletar_sqlite.py", self.db, "--projeto", "p", "--ambiente", "teste",
+                           "--saida", out)
+        self.assertIn(reason, collected)
+        self.assertNotIn("PRAGMA foreign_keys", collected)  # a nota geral fica só no JSON
+        revision, published = run("mapa.py", "publicar", out, self.history)
+        self.assertIn("2 FK(s) com problema", published)
+        self.assertIn(reason, published)
+        self.assertIn("main.quebrada", published)
+        cut = run("mapa.py", "recorte", revision.strip(), "--tabela", "main.pedido")[0]
+        self.assertIn(reason, cut)
+        self.assertIn("-.->", cut)
+        run("mapa.py", "html", revision.strip(), "--saida", page)
+        source = page.read_text(encoding="utf-8")
+        self.assertIn(reason, source)
+        self.assertIn("destino omitido e PK do pai incompatível", source)
 
     def test_cli_writes_output_file(self):
         out = self.tmp / "leitura.json"

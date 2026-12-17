@@ -16,8 +16,10 @@ A seta aponta do filho para o pai. `pais por filho` e `filhos por pai` explicita
 |---|---|
 | `1` | Exatamente um. Para pais por filho, requer FK ativa e validada, origem obrigatória e alvo único. |
 | `0..1` | Até um. Na direção filho para pai, o zero contempla tanto uma FK opcional quanto uma FK cuja garantia de existência está por verificar. O rótulo da relação indica o motivo quando a garantia estiver por verificar. |
-| `0..N` ou `1..N` | Vários são possíveis. Alguns esquemas MySQL permitem referenciar no pai uma chave sem unicidade. O MySQL 8.4 recusa novas FKs assim por padrão, mas esquemas criados antes podem mantê-las. |
+| `0..N` ou `1..N` | Vários são possíveis. Alguns esquemas MySQL permitem referenciar no pai uma chave sem unicidade. O MySQL 8.4 recusa novas FKs assim por padrão, mas esquemas criados antes podem mantê-las. No SQLite, uma FK assim está quebrada. No PostgreSQL 18, uma FK temporal pode corresponder a várias linhas do pai. |
 | `0..?`, `1..?` ou `?..1` | O `?` indica o limite sem evidência suficiente. Por exemplo, um alvo fora da coleta tem unicidade por verificar. |
+
+Uma aresta tracejada com o rótulo `FK com problema` ou `FK inválida` indica uma FK declarada que o SQLite rejeita nas escritas quando as FKs estão ativas. O rótulo traz o motivo.
 
 A unicidade efetiva das colunas de origem limita a um filho por pai. Uma chave única contida nas colunas de origem já basta. Outros checks, triggers e regras da aplicação podem impor limites adicionais. Numa tabela associativa, mantenha o nó e ambas as FKs. Verifique a unicidade do par antes de afirmar que o mesmo vínculo só pode ocorrer uma vez.
 

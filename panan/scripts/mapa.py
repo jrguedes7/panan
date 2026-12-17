@@ -23,12 +23,13 @@ import subprocess
 import sys
 import tempfile
 from datetime import datetime, timezone
+from itertools import zip_longest
 from pathlib import Path
 
 SCOPE_KEYS = ("project", "environment", "engine", "instance", "database", "visibility")
 TABLE_DICTS = ("columns", "unique_keys", "foreign_keys", "indexes", "checks")
 STAGE_PREFIX = ".stage-"
-CATALOG_COLLECTIONS = (*TABLE_DICTS, "triggers", "invalid_foreign_keys")
+CATALOG_COLLECTIONS = (*TABLE_DICTS, "triggers", "policies", "invalid_foreign_keys")
 HIGHLIGHT_LIMIT = 8
 # Definições SQL podem trazer literais sensíveis. O histórico guarda um resumo que revela mudanças.
 DIGEST_PREFIX = "sha256:"
@@ -36,7 +37,10 @@ DIGEST_PATTERN = re.compile(DIGEST_PREFIX + r"[0-9a-f]{16}")
 INDEX_DEFINITIONS = ("sql", "definition", "predicate")
 INDEX_ORDER = re.compile(r"\s+(?:(?:ASC|DESC)(?:\s+NULLS\s+(?:FIRST|LAST))?|NULLS\s+(?:FIRST|LAST))\Z",
                          re.IGNORECASE)
-DEFINITION_MAPS = ("checks", "triggers")
+DEFINITION_MAPS = ("checks", "triggers", "policies", "partitions")
+COLUMN_DEFINITIONS = ("generation", "domain")
+# Mudanças nestes campos do documento alteram o texto do catálogo sem alterar o banco.
+READER_FIELDS = (("collector", "O coletor"), ("server_version", "A versão do servidor"))
 # Nomes que o coletor SQLite gera a partir da definição de CHECKs anônimos e de FKs.
 DERIVED_CHECK = re.compile(r"check\((.*)\)('*)", re.DOTALL)
 DERIVED_FK = re.compile(r"fk\(.*\) -> .*\(.*\)'*", re.DOTALL)
@@ -184,6 +188,15 @@ def cardinalities(tables, table, fk):
         # restrict_fk_on_non_standard_key recusa novas FKs assim, mas esquemas antigos as mantêm.
         top = "N"
         notes.append("alvo sem chave única declarada")
+    equality_columns = fk["columns"]
+    if fk.get("period") is True:
+        # Uma FK temporal exige cobertura do intervalo, que pode vir de várias linhas do pai.
+        top = "N"
+        notes.append("FK temporal, o intervalo do filho pode abranger várias linhas do pai")
+        # A coluna PERIOD é a última. Apenas as anteriores são comparadas por igualdade.
+        equality_columns = equality_columns[:-1]
+    if is_name(fk.get("problem")):
+        notes.append(f"FK com problema, {fk['problem']}")
 
     if optional or enforced is not True or validated is not True:
         lower = "0"
@@ -192,17 +205,45 @@ def cardinalities(tables, table, fk):
     else:
         lower = "?"
     parents = "1" if lower == top == "1" else f"{lower}..{top}"
-    unique = any(key <= set(fk["columns"]) for key in unique_sets(table))
+    unique = any(key <= set(equality_columns) for key in unique_sets(table))
     return parents, "0..1" if unique else "0..N", notes
+
+
+def invalid_relations(table):
+    """FKs fora de foreign_keys por inconsistência, como (nome, alvo, pares de colunas, motivo)."""
+    found = table.get("invalid_foreign_keys")
+    for name, fk in sorted(found.items()) if isinstance(found, dict) else ():
+        if not isinstance(fk, dict) or not is_name(fk.get("target")):
+            continue
+        sides = [fk[key] if isinstance(fk.get(key), list) else []
+                 for key in ("columns", "target_columns")]
+        pairs = [[str(side or "?") for side in pair] for pair in zip_longest(*sides)]
+        reason = fk["problem"] if is_name(fk.get("problem")) else "motivo não informado"
+        yield name, fk["target"], pairs, f"FK inválida, {reason}"
+
+
+def linked_tables(table):
+    """Alvos das FKs da tabela, inclusive das inválidas."""
+    return {fk["target"] for fk in table["foreign_keys"].values()} | {
+        target for _, target, _, _ in invalid_relations(table)}
+
+
+def broken_relations(tables):
+    for name, table in sorted(tables.items()):
+        for key, fk in sorted(table["foreign_keys"].items()):
+            if is_name(fk.get("problem")):
+                yield f"{name}: {key} ({fk['problem']})"
+        for key, _, _, reason in invalid_relations(table):
+            yield f"{name}: {key} ({reason})"
 
 
 def neighborhood(tables, focus, depth):
     """Tabelas a até `depth` arestas de FK das tabelas em foco, em qualquer direção."""
     adjacency = {}
     for name, table in tables.items():
-        for fk in table["foreign_keys"].values():
-            adjacency.setdefault(name, set()).add(fk["target"])
-            adjacency.setdefault(fk["target"], set()).add(name)
+        for target in linked_tables(table):
+            adjacency.setdefault(name, set()).add(target)
+            adjacency.setdefault(target, set()).add(name)
     seen = set(focus)
     frontier = set(focus)
     for _ in range(depth):
@@ -212,13 +253,13 @@ def neighborhood(tables, focus, depth):
 
 
 def graph(tables, only=None, focus=()):
-    targets = {fk["target"] for t in tables.values() for fk in t["foreign_keys"].values()}
-    names = sorted(set(tables) | targets)
+    names = sorted(set(tables).union(*map(linked_tables, tables.values())))
     if only is not None:
         names = [n for n in names if n in only]
     ids = {name: f"t{i}" for i, name in enumerate(names)}
     lines = ["flowchart LR"]
-    lines.append("  %% FK: filho --> pai. N = vários possíveis. ? = limite desconhecido.")
+    lines.append("  %% FK: filho --> pai. N = vários possíveis. ? = limite desconhecido. "
+                 "Tracejada = FK com problema.")
     for name, node in ids.items():
         suffix = " (externa ao mapa)"
         if name in tables:
@@ -237,7 +278,15 @@ def graph(tables, only=None, focus=()):
             detail = f"{key}: {pairs} / pais por filho {parents} / filhos por pai {children}"
             for note in notes:
                 detail += f" / {note}"
-            lines.append(f'  {ids[name]} -->|"{label(detail)}"| {ids[fk["target"]]}')
+            arrow = "-.->" if is_name(fk.get("problem")) else "-->"
+            lines.append(f'  {ids[name]} {arrow}|"{label(detail)}"| {ids[fk["target"]]}')
+        for key, target, pairs, reason in invalid_relations(table):
+            if name not in ids or target not in ids:
+                omitted += name in ids or target in ids
+                continue
+            columns = ", ".join(" → ".join(pair) for pair in pairs)
+            lines.append(f'  {ids[name]} -.->|"{label(f"{key}: {columns} / {reason}")}"| '
+                         f'{ids[target]}')
     for name in focus:
         if name in ids:
             lines.append(f"  style {ids[name]} stroke-width:3px")
@@ -303,8 +352,9 @@ def protect(tables, engine=""):
             table["ddl"] = digest(table["ddl"])
         columns = table.get("columns") or {}
         for column in columns.values():
-            if isinstance(column, dict) and column.get("generation") is not None:
-                column["generation"] = digest(column["generation"])
+            for key in COLUMN_DEFINITIONS:
+                if isinstance(column, dict) and column.get(key) is not None:
+                    column[key] = digest(column[key])
         plain_columns = set(columns)
         plain_columns.update('"' + column.replace('"', '""') + '"' for column in columns)
         for index in (table.get("indexes") or {}).values():
@@ -509,6 +559,17 @@ def guard_baseline(old_tables, new_tables, allow_empty, allow_shrink, engine="")
             "--permitir-reducao. A linha de base foi preservada.")
 
 
+def reader_warnings(old, new, revision):
+    """Avisa quando a diferença pode vir da forma de ler, e não de uma mudança do esquema."""
+    for key, subject in READER_FIELDS:
+        before, after = old.get(key), new.get(key)
+        if before != after:
+            yield (f"{subject} mudou de {before or 'não registrado'} para "
+                   f"{after or 'não registrado'} desde a revisão {revision}. Parte das diferenças "
+                   "pode vir da forma de leitura. Confirme cada uma na migration ou no DDL antes "
+                   "de tratá-la como mudança do esquema.")
+
+
 def publish(catalog, root, allow_empty=False, allow_shrink=False, keep_definitions=False):
     validate(catalog)
     own_id = scope_id(catalog["scope"])
@@ -537,12 +598,15 @@ def publish(catalog, root, allow_empty=False, allow_shrink=False, keep_definitio
     if last and not changes:
         record_reading(history, last.name, now, False, warnings)
         warnings.append(
-            f"A leitura não trouxe diferenças em relação à revisão {last.name}. Nenhuma revisão "
-            "nova foi criada.")
+            f"A leitura não trouxe diferenças nos objetos cobertos em relação à revisão "
+            f"{last.name}. Nenhuma revisão nova foi criada. Objetos que o coletor não lê, como "
+            "views, não entram na comparação.")
         if keep_definitions:
             warnings.append("A opção --manter-definicoes só afeta novas revisões. "
                             "A revisão existente foi preservada.")
         return last, warnings
+    if last:
+        warnings.extend(reader_warnings(old, catalog, last.name))
     if last and engine == "sqlite":
         warnings.extend(sqlite_disappeared_warnings(old_view, new_view))
     report = {"baseline": last.name if last else None, "changes": changes,
@@ -614,8 +678,7 @@ def rank_tables(tables, limit=HIGHLIGHT_LIMIT):
 
 def cut(tables, focus, depth):
     require(depth >= 0, "A profundidade deve ser zero ou positiva")
-    known = set(tables) | {fk["target"] for t in tables.values()
-                           for fk in t["foreign_keys"].values()}
+    known = set(tables).union(*map(linked_tables, tables.values()))
     for name in focus:
         if name not in known:
             hint = difflib.get_close_matches(name, sorted(known), n=3)
@@ -698,6 +761,13 @@ def html_data(path):
                 "name": key, "source": name, "target": fk["target"],
                 "pairs": list(zip(fk["columns"], fk["target_columns"])),
                 "parents": parents, "children": children, "notes": notes,
+                "kind": "foreign_keys", "broken": is_name(fk.get("problem")),
+            })
+        for key, target, pairs, reason in invalid_relations(table):
+            data["relations"].append({
+                "name": key, "source": name, "target": target, "pairs": pairs,
+                "parents": "?", "children": "?", "notes": [reason],
+                "kind": "invalid_foreign_keys", "broken": True,
             })
     return data
 
@@ -728,6 +798,29 @@ def create_private(path):
     return os.fdopen(os.open(path, flags, PRIVATE_FILE), "w", encoding="utf-8")
 
 
+def find_windows_git(folder):
+    """Procura o executável Git em caminhos absolutos fora do projeto investigado."""
+    target = Path(folder)
+    current = Path.cwd().resolve()
+    excluded = {target}
+    for directory in (target, current):
+        repository = next((parent for parent in (directory, *directory.parents)
+                           if (parent / ".git").exists()), None)
+        if repository is not None:
+            excluded.add(repository)
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        directory = Path(entry.strip('"'))
+        if not directory.is_absolute():
+            continue
+        try:
+            executable = (directory / "git.exe").resolve()
+            if executable.parent != current and excluded.isdisjoint(executable.parents) and executable.is_file():
+                return str(executable)
+        except (OSError, RuntimeError):
+            continue
+    return None
+
+
 def versioned_by_git(path):
     """Raiz do repositório quando o caminho cai numa pasta do Git sem regra de exclusão."""
     # O caminho real evita nomes curtos do Windows, que o Git trataria como outro diretório.
@@ -738,9 +831,12 @@ def versioned_by_git(path):
         if parent == folder:
             return None
         folder = parent
-    # Leitura de configuração apenas; core.fsmonitor desligado evita executar hooks do projeto.
-    git = ["git", "-c", "core.fsmonitor=false", "-C", folder]
     try:
+        executable = find_windows_git(folder) if os.name == "nt" else "git"
+        if executable is None:
+            return None
+        # Leitura de configuração com core.fsmonitor desligado para evitar hooks do projeto.
+        git = [executable, "-c", "core.fsmonitor=false", "-C", folder]
         top = subprocess.run([*git, "rev-parse", "--show-toplevel"], capture_output=True,
                              encoding="utf-8", errors="replace", timeout=5)
         if top.returncode != 0:
@@ -810,6 +906,10 @@ def main(argv=None):
             catalog = json.loads(args.catalog.read_text(encoding="utf-8-sig"))
             destination, warnings = publish(catalog, args.history, args.permitir_vazio,
                                             args.permitir_reducao, args.manter_definicoes)
+            broken = list(broken_relations(catalog["tables"]))
+            if broken:
+                warnings.append(f"{len(broken)} FK(s) com problema no esquema: "
+                                + "; ".join(broken[:10]) + (" ..." if len(broken) > 10 else ""))
             for warning in warnings:
                 print(f"Aviso: {warning}", file=sys.stderr)
             warn_if_versioned(args.history)
